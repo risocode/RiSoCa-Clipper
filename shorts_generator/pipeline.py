@@ -591,7 +591,7 @@ def generate_shorts(
         youtube_url: source URL.
         num_clips: how many shorts to render.
         aspect_ratio: e.g. "9:16", "1:1".
-        download_format: source resolution ("360" / "480" / "720" / "1080").
+        download_format: maximum source height ("360" / "480" / "720" / "1080" / "1440" / "2160").
         language: ISO-639-1 to force Whisper language detection.
         mode: "api" (default, MuAPI) or "local" (yt-dlp + faster-whisper +
             OpenAI or Gemini + ffmpeg).

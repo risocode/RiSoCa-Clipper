@@ -15,7 +15,7 @@ from .reframing import estimate_subject_crop
 
 CAPTION_FONT_CHOICES = (
     "Arial", "Roboto", "Montserrat", "Poppins", "Bebas Neue", "Anton", "Oswald",
-    "Impact", "Segoe UI",
+    "Impact", "Segoe UI", "DejaVu Sans", "Lato", "Noto Sans", "Liberation Sans", "Ubuntu",
 )
 CAPTION_FONT_STYLES = {"regular": (0, 0), "bold": (-1, 0), "italic": (0, -1), "bold_italic": (-1, -1)}
 
@@ -265,7 +265,7 @@ def _write_clip_ass_captions(
     outline: int = 3, shadow: int = 1,
 ) -> str:
     if not find_caption_font_file(font_family):
-        raise ValueError(f"The selected caption font '{font_family}' is not installed. Install it or choose an available font in Settings.")
+        raise ValueError(f"The selected caption font '{font_family}' is not installed on the rendering server. Choose an available font in Settings.")
     if font_style not in CAPTION_FONT_STYLES:
         raise ValueError("Choose a supported caption font style.")
     colors = {"yellow": "&H0000FFFF", "red": "&H000000FF"}

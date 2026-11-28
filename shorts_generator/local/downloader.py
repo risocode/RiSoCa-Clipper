@@ -29,14 +29,16 @@ def _import_ytdlp():
 
 
 def _format_for(fmt: str) -> str:
-    """Map our '720' / '1080' shorthand to a yt-dlp format selector."""
+    """Choose the best source up to the selected height, including 4K formats."""
     try:
         height = int(fmt)
-    except ValueError:
-        height = 720
+    except (TypeError, ValueError):
+        height = 1080
+    if height not in {360, 480, 720, 1080, 1440, 2160}:
+        height = 1080
     return (
-        f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"best[height<={height}][ext=mp4]/best[height<={height}]"
+        f"bestvideo[height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={height}]+bestaudio/best[height<={height}]"
     )
 
 
@@ -106,8 +108,22 @@ def _existing_download(out_dir: str, video_id: str, requested_height: int) -> Op
     """Reuse only a cached source that meets the requested height."""
     candidates = list(Path(out_dir).glob(f"source_{video_id}_*p.*"))
     candidates.extend(Path(out_dir).glob(f"source_{video_id}.*"))  # legacy cache name
-    valid = [(path, _video_height(str(path))) for path in candidates if path.is_file()]
-    valid = [(path, height) for path, height in valid if height >= requested_height]
+    valid = []
+    for path in candidates:
+        if not path.is_file() or path.suffix.casefold() not in {".mp4", ".mkv", ".webm", ".mov"}:
+            continue
+        height = _video_height(str(path))
+        if not height or height > requested_height:
+            continue
+        manifest = path.with_suffix(".request.json")
+        try:
+            requested_before = int(json.loads(manifest.read_text(encoding="utf-8")).get("requested_max_height", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            requested_before = 0
+        # Old cache files are reused only for the same height. A later 4K request
+        # must re-check YouTube instead of silently accepting an old 1080p file.
+        if requested_before >= requested_height or (requested_before == 0 and height == requested_height):
+            valid.append((path, height))
     if not valid:
         return None
     valid.sort(key=lambda item: item[1], reverse=True)
@@ -134,7 +150,9 @@ def download_youtube_local(
     video_id = _extract_youtube_video_id(video_url)
     try:
         requested_height = int(fmt)
-    except ValueError:
+    except (TypeError, ValueError):
+        requested_height = 1080
+    if requested_height not in {360, 480, 720, 1080, 1440, 2160}:
         requested_height = 1080
     if video_id:
         cached = _existing_download(out_dir, video_id, requested_height)
@@ -190,6 +208,14 @@ def download_youtube_local(
                     path = stem + ext
                     break
 
+    source_height = _video_height(path)
+    try:
+        Path(path).with_suffix(".request.json").write_text(
+            json.dumps({"requested_max_height": requested_height, "source_height": source_height}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print(f"[download/local] could not write cache resolution note: {exc}", flush=True)
     print(f"[download/local] ready: {path}", flush=True)
     if progress_callback:
         progress_callback(100.0, f"Source ready at {_video_height(path)}p")

@@ -72,7 +72,7 @@ After clips finish, each preview includes the highlight category, score, explana
 
 The cached sample input was **854Ã—480, AV1, 30 fps, about 0.82 Mbps**. A 9:16 crop from that landscape frame contains only **270Ã—480 source pixels**. The old output was **720Ã—1280, H.264, 30 fps, about 3.70 Mbps**, so it enlarged the crop by 2.67Ã— in each direction. The higher output bitrate could not restore detail missing from the crop.
 
-This sample is available from YouTube at up to 1920Ã—1080, 60 fps. The local dashboard now requests up to 1080p, preserves the source frame rate, crops and encodes each clip in one FFmpeg pass at CRF 18, and does not enlarge the crop. From a 1920Ã—1080 landscape source, a 9:16 clip is therefore about **608Ã—1080**; its actual pixels, codec, frame rate, size, and duration are shown on the clip card. If YouTube provides only a lower resolution, the output stays at that crop's native dimensions. 480p and 720p remain available for smaller/faster downloads.
+This sample is available from YouTube at up to 1920x1080, 60 fps. The local dashboard now lets you select a maximum source quality up to 4K (2160p), preserves the source frame rate, crops and encodes each clip in one FFmpeg pass at CRF 18, and does not enlarge the crop. From a 1920x1080 landscape source, a 9:16 clip is therefore about **608x1080**; from a 3840x2160 landscape source, it is about **1215x2160**. The clip card shows the actual output dimensions. If YouTube has no 4K version, the best available source below the selected limit is used, so the result may stay at 1080p or lower. 480p, 720p, 1080p, and 1440p remain selectable for smaller downloads.
 
 The old crop was a steady center crop when no face was detected, which is common for gameplay and slides. The dashboard exposes left, center, and right crop positions. It also offers **Full frame · blurred background** to keep the complete landscape image sharp in the center and fill unused portrait space with a dim, blurred version of the same footage. Captions use word-level Whisper timestamps and burn in with a moving spoken-word highlight; choose yellow or red. Source downloads, transcripts, detailed visual/audio sampling, scene analysis, sampled frame previews, and verified highlight candidates are kept in the project cache for reuse. Cache retention defaults to **keep until cleared**; `LOCAL_CACHE_RETENTION_DAYS` can be set to a positive number to enable expiry for RiSoCa-owned cache folders. Final videos and upload metadata stay in their job folders.
 
@@ -252,7 +252,7 @@ xargs -a urls.txt -I{} python main.py "{}"
 | `--mode` | `api` | `api` (MuAPI, fast, no setup) or `local` (remote URL, `file://`, or local path + faster-whisper + LLM provider + ffmpeg) |
 | `--num-clips` | `3` | How many shorts to render |
 | `--aspect-ratio` | `9:16` | Any ratio; `9:16` for TikTok/Reels, `1:1` for square |
-| `--format` | `1080` | Maximum source download resolution: `360` / `480` / `720` / `1080` |
+| `--format` | `1080` | Maximum source download resolution: `360` / `480` / `720` / `1080` / `1440` / `2160` (up to 4K) |
 | `--language` | auto | Force Whisper language code (e.g. `en`) |
 | `--output-json` | â€” | Dump the full result (transcript + all candidates) to a file |
 

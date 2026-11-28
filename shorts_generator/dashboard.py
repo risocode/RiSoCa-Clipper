@@ -78,7 +78,7 @@ RENDER_SETTINGS_PATH = AI_CONFIG_DIR / "dashboard-settings.json"
 DEFAULT_RENDER_SETTINGS = {
     "output_dir": str(Path(CLIP_OUTPUT_DIR).resolve()),
     "framing": "auto", "caption_position": "bottom", "caption_highlight_color": "yellow",
-    "caption_font_size": 52, "caption_font_family": "Arial", "caption_font_style": "bold",
+    "caption_font_size": 52, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
     "caption_outline": 3, "caption_shadow": 1, "captions": True,
 }
 
@@ -88,6 +88,14 @@ def _absolute_output_path(value) -> Path:
     if not path.is_absolute():
         raise ValueError("Output folder must be an absolute path, such as D:\\Youtube Clips.")
     return path.resolve()
+
+
+def _fallback_caption_font() -> str:
+    available = available_caption_fonts()
+    for family in ("DejaVu Sans", "Arial", "Roboto", "Lato", "Noto Sans", "Liberation Sans", "Ubuntu"):
+        if family in available:
+            return family
+    return available[0] if available else "Arial"
 
 
 def _load_render_settings() -> dict:
@@ -114,14 +122,24 @@ def _load_render_settings() -> dict:
         settings["caption_shadow"] = max(0, min(6, int(settings["caption_shadow"])))
     except (TypeError, ValueError):
         settings.update(DEFAULT_RENDER_SETTINGS)
-    if settings.get("caption_font_family") not in CAPTION_FONT_CHOICES:
-        settings["caption_font_family"] = "Arial"
+    if settings.get("caption_font_family") not in available_caption_fonts():
+        settings["caption_font_family"] = _fallback_caption_font()
     settings["captions"] = bool(settings.get("captions", True))
     return settings
 
 
 RENDER_SETTINGS = _load_render_settings()
 OUTPUT_ROOT = Path(RENDER_SETTINGS["output_dir"]).resolve()
+RENDER_SETTING_KEYS = (
+    "framing", "caption_position", "caption_highlight_color", "caption_font_size",
+    "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "captions",
+)
+
+
+def _options_with_current_render_settings(job_options: dict) -> dict:
+    options = dict(job_options or {})
+    options.update({key: RENDER_SETTINGS[key] for key in RENDER_SETTING_KEYS})
+    return options
 STATE_ROOT = Path(AI_TEMP_DIR).resolve()
 HISTORY_DIR = AI_ROOT / "History"
 HISTORY_INDEX_PATH = HISTORY_DIR / "index.json"
@@ -542,7 +560,7 @@ def _import_legacy_output_history() -> None:
                        "aspect_ratio": "9:16", "quality": "1080", "captions": True,
                         "provider": "ollama", "model": selected_text_model(OLLAMA_MODEL),
                         "output_dir": str(output_root), "framing": "center", "caption_position": "bottom",
-                        "caption_font_size": 52, "caption_font_family": "Arial", "caption_font_style": "bold",
+                        "caption_font_size": 52, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
                         "caption_outline": 3, "caption_shadow": 1,
                        "caption_highlight_color": "yellow", "analysis_depth": "deep"}
             legacy_job = {
@@ -1218,7 +1236,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("Choose Automatic subject tracking, Left, Center, Right, or Full frame with blurred background.")
             family = str(body.get("caption_font_family", RENDER_SETTINGS["caption_font_family"]))
             if family not in CAPTION_FONT_CHOICES or not find_caption_font_file(family):
-                raise ValueError(f"{family} is not installed as a rendering font on this computer. Choose an available font.")
+                raise ValueError(f"{family} is not installed on the rendering server. Choose an available font.")
             style = str(body.get("caption_font_style", RENDER_SETTINGS["caption_font_style"]))
             if style not in CAPTION_FONT_STYLES:
                 raise ValueError("Choose Regular, Bold, Italic, or Bold Italic caption text.")
@@ -1347,7 +1365,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("The existing clip is outside the configured output folder.")
             new_path = folder / f"{previous_path.stem}_edit_{uuid.uuid4().hex[:6]}.mp4"
             created.append(new_path)
-            options = job["options"]
+            options = _options_with_current_render_settings(job.get("options"))
             transcript_segments = (job["result"].get("transcript") or {}).get("segments", [])
             crop_clip_local(
                 str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(new_path),
@@ -1417,7 +1435,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("This alternative cannot be rendered as a full 1-minute clip.")
             out_path = folder / f"alternative_{len(result.get('shorts', [])) + 1:02d}_{uuid.uuid4().hex[:6]}.mp4"
             created.append(out_path)
-            options = job["options"]
+            options = _options_with_current_render_settings(job.get("options"))
             crop_clip_local(
                 str(source_path), float(candidate["start_time"]), float(candidate["end_time"]),
                 options.get("aspect_ratio", "9:16"), str(out_path),
@@ -1472,9 +1490,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             aspect = body.get("aspect_ratio", "9:16")
             if aspect not in {"9:16", "1:1"}:
                 raise ValueError("Choose portrait or square format.")
-            quality = str(body.get("quality", "1080"))
-            if quality not in {"480", "720", "1080"}:
-                raise ValueError("Choose 480p, 720p, or 1080p source quality.")
+            quality = str(body.get("quality", "2160"))
+            if quality not in {"480", "720", "1080", "1440", "2160"}:
+                raise ValueError("Choose 480p, 720p, 1080p, 1440p, or up to 4K source quality.")
             provider = str(body.get("provider", LLM_PROVIDER or "ollama")).lower()
             if provider not in PROVIDER_MODEL_CHOICES:
                 raise ValueError("Choose Ollama, Gemini, or OpenAI as the highlight AI.")
@@ -1500,7 +1518,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("Choose yellow or red for the spoken-word highlight.")
             font_family = str(body.get("caption_font_family", RENDER_SETTINGS["caption_font_family"]))
             if font_family not in CAPTION_FONT_CHOICES or not find_caption_font_file(font_family):
-                raise ValueError(f"The caption font '{font_family}' is unavailable on this computer. Choose a font shown in Settings.")
+                raise ValueError(f"The caption font '{font_family}' is unavailable on the rendering server. Choose a font shown in Settings.")
             font_style = str(body.get("caption_font_style", RENDER_SETTINGS["caption_font_style"]))
             if font_style not in CAPTION_FONT_STYLES:
                 raise ValueError("Choose a supported caption font style.")

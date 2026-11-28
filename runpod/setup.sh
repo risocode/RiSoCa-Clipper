@@ -13,7 +13,8 @@ fi
 
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  ca-certificates curl ffmpeg git python3 python3-venv python3-pip
+  ca-certificates curl ffmpeg git python3 python3-venv python3-pip \
+  fonts-dejavu-core fonts-lato fonts-liberation fonts-noto-core fonts-ubuntu
 
 if ! command -v ollama >/dev/null 2>&1; then
   echo "Installing the Ollama server binary; this does not download a model."
