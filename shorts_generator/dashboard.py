@@ -104,7 +104,7 @@ def _load_render_settings() -> dict:
         settings["output_dir"] = DEFAULT_RENDER_SETTINGS["output_dir"]
     if settings.get("caption_position") not in {"bottom", "center"}:
         settings["caption_position"] = "bottom"
-    if settings.get("framing") not in {"auto", "left", "center", "right"}:
+    if settings.get("framing") not in {"auto", "left", "center", "right", "full_blur"}:
         settings["framing"] = "auto"
     if settings.get("caption_font_style") not in CAPTION_FONT_STYLES:
         settings["caption_font_style"] = "bold"
@@ -1214,8 +1214,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if position not in {"bottom", "center"}:
                 raise ValueError("Caption placement must be Bottom Center or Center.")
             framing = str(body.get("framing", RENDER_SETTINGS["framing"]))
-            if framing not in {"auto", "left", "center", "right"}:
-                raise ValueError("Choose Automatic subject tracking, Left, Center, or Right framing.")
+            if framing not in {"auto", "left", "center", "right", "full_blur"}:
+                raise ValueError("Choose Automatic subject tracking, Left, Center, Right, or Full frame with blurred background.")
             family = str(body.get("caption_font_family", RENDER_SETTINGS["caption_font_family"]))
             if family not in CAPTION_FONT_CHOICES or not find_caption_font_file(family):
                 raise ValueError(f"{family} is not installed as a rendering font on this computer. Choose an available font.")
@@ -1490,8 +1490,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if analysis_depth not in {"fast", "balanced", "deep"}:
                 raise ValueError("Choose Fast, Balanced, or Deep analysis.")
             framing = body.get("framing", RENDER_SETTINGS["framing"])
-            if framing not in {"auto", "left", "center", "right"}:
-                raise ValueError("Choose automatic tracking, left, center, or right framing.")
+            if framing not in {"auto", "left", "center", "right", "full_blur"}:
+                raise ValueError("Choose automatic tracking, left, center, right, or full frame with blurred background.")
             caption_position = body.get("caption_position", RENDER_SETTINGS["caption_position"])
             if caption_position not in {"bottom", "center"}:
                 raise ValueError("Choose Bottom Center or Center caption placement.")

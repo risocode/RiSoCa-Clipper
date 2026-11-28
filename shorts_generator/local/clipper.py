@@ -420,8 +420,11 @@ def crop_clip_local(
     out_path = os.path.abspath(os.path.expanduser(out_path))
     source = probe_video(source_path)
     crop_w, crop_h = _crop_dimensions(source["width"], source["height"], aspect_ratio)
-    framing = framing if framing in {"auto", "left", "center", "right"} else "auto"
-    if framing == "auto":
+    framing = framing if framing in {"auto", "left", "center", "right", "full_blur"} else "auto"
+    if framing == "full_blur":
+        reframe = {"method": "full landscape with blurred shadow background", "warning": "", "tracked_subjects": 0}
+        crop_x = None
+    elif framing == "auto":
         reframe = estimate_subject_crop(source_path, start_time, end_time, source["width"], crop_w, vision_fn)
         crop_x = reframe["x_expression"]
     else:
@@ -429,10 +432,10 @@ def crop_clip_local(
         crop_x = {"left": "0", "center": "(iw-ow)/2", "right": "iw-ow"}[framing]
     if framing_callback:
         framing_callback(reframe)
-    # FFmpeg re-evaluates crop x/y per frame; `eval=frame` is not a crop option
-    # in several Windows builds and would make all automatic renders fail.
-    filters = [f"crop={crop_w}:{crop_h}:{crop_x}:0"]
+    # The full-frame option fits the untouched source over a dim, blurred fill.
+    filters = [] if framing == "full_blur" else [f"crop={crop_w}:{crop_h}:{crop_x}:0"]
     subtitle_paths = []
+    subtitle_filter = None
     if captions and transcript_segments is not None:
         subtitle_paths.append(
             _write_clip_captions(transcript_segments, start_time, end_time, out_path)
@@ -449,7 +452,9 @@ def crop_clip_local(
         if font_file is None:
             raise ValueError(f"The selected caption font '{caption_font_family}' is not installed.")
         font_dir = str(font_file.parent).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
-        filters.append(f"subtitles='{escaped}':fontsdir='{font_dir}'")
+        subtitle_filter = f"subtitles='{escaped}':fontsdir='{font_dir}'"
+        if framing != "full_blur":
+            filters.append(subtitle_filter)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg was not found. Install it and reopen the app.")
@@ -457,10 +462,28 @@ def crop_clip_local(
     cmd = [
         ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{start_time:.3f}", "-i", source_path, "-t", f"{duration:.3f}",
-        "-vf", ",".join(filters), "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-map", "0:v:0",
-        "-map", "0:a:0?", "-movflags", "+faststart", out_path,
     ]
+    if framing == "full_blur":
+        blur = max(8, min(28, round(crop_h * 0.018)))
+        graph = [
+            "[0:v]split=2[background_source][foreground_source]",
+            f"[background_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=increase,crop={crop_w}:{crop_h},boxblur={blur}:2,eq=brightness=-0.20:saturation=0.70[background]",
+            f"[foreground_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=decrease:flags=lanczos[foreground]",
+            "[background][foreground]overlay=(W-w)/2:(H-h)/2:shortest=1[framed]",
+        ]
+        if subtitle_filter:
+            graph.append(f"[framed]{subtitle_filter}[vout]")
+            video_map = "[vout]"
+        else:
+            video_map = "[framed]"
+        cmd.extend(["-filter_complex", ";".join(graph), "-map", video_map])
+    else:
+        cmd.extend(["-vf", ",".join(filters), "-map", "0:v:0"])
+    cmd.extend([
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+        "-map", "0:a:0?", "-movflags", "+faststart", out_path,
+    ])
     try:
         _run_ffmpeg(cmd, duration, cancel_event=cancel_event, progress_callback=progress_callback)
     except Exception:
