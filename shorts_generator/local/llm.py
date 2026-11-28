@@ -25,7 +25,11 @@ from ..config import (
 def check_ollama(model: str = None) -> None:
     """Fail early with a useful message if the configured Ollama model is unavailable."""
     try:
-        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", headers=OLLAMA_HTTP_HEADERS, timeout=5)
+        response = requests.get(
+            f"{OLLAMA_BASE_URL}/api/tags",
+            timeout=5,
+            **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+        )
         response.raise_for_status()
         payload = response.json()
     except requests.RequestException as exc:
@@ -71,9 +75,9 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
                     "keep_alive": "2m",
                     "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX, "num_predict": 384},
                 },
-                headers=OLLAMA_HTTP_HEADERS,
                 timeout=(5, OLLAMA_TIMEOUT_SECONDS),
                 stream=True,
+                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
             )
             shared["response"] = response
             response.raise_for_status()
@@ -148,8 +152,8 @@ def call_ollama_vision(prompt: str, images: list[bytes], model: str = None) -> s
         response = requests.post(
             f"{OLLAMA_BASE_URL}/api/chat",
             json=payload,
-            headers=OLLAMA_HTTP_HEADERS,
             timeout=(5, OLLAMA_TIMEOUT_SECONDS),
+            **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
         )
         response.raise_for_status()
         result = response.json()

@@ -178,7 +178,11 @@ def _ollama_status() -> dict:
               "vision_available": False, "server_url": OLLAMA_BASE_URL,
               "executable": str(OLLAMA_EXECUTABLE), "models_directory": str(OLLAMA_MODELS_DIR)}
     try:
-        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", headers=OLLAMA_HTTP_HEADERS, timeout=12)
+        response = requests.get(
+            f"{OLLAMA_BASE_URL}/api/tags",
+            timeout=12,
+            **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+        )
         response.raise_for_status()
         raw_models = [item for item in response.json().get("models", []) if isinstance(item, dict)]
         names = [str(item.get("name") or item.get("model") or "") for item in raw_models]
@@ -200,7 +204,11 @@ def _ollama_status() -> dict:
                   if vision_model else "Optional local vision model is not configured.")
         )
         try:
-            ps_response = requests.get(f"{OLLAMA_BASE_URL}/api/ps", headers=OLLAMA_HTTP_HEADERS, timeout=5)
+            ps_response = requests.get(
+                f"{OLLAMA_BASE_URL}/api/ps",
+                timeout=5,
+                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+            )
             ps_response.raise_for_status()
             result["loaded_models"] = [{
                 "name": str(item.get("name") or item.get("model") or ""),
@@ -211,7 +219,11 @@ def _ollama_status() -> dict:
         except (requests.RequestException, ValueError, TypeError):
             result["loaded_models"] = []
         try:
-            version_response = requests.get(f"{OLLAMA_BASE_URL}/api/version", headers=OLLAMA_HTTP_HEADERS, timeout=5)
+            version_response = requests.get(
+                f"{OLLAMA_BASE_URL}/api/version",
+                timeout=5,
+                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+            )
             version_response.raise_for_status()
             result["version"] = str(version_response.json().get("version") or "Unknown")
         except (requests.RequestException, ValueError, TypeError):
