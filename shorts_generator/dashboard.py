@@ -65,7 +65,7 @@ class _BestEffortTextStream:
 
 HOST = "127.0.0.1"
 PORT = int(os.getenv("CLIPPER_DASHBOARD_PORT", "8765"))
-MODEL_CHOICES = ("qwen2.5:3b", "qwen2.5:7b")
+MODEL_CHOICES = ("qwen3:32b-q8_0", "qwen2.5:3b", "qwen2.5:7b")
 GEMINI_MODEL_CHOICES = tuple(dict.fromkeys(("gemini-3.5-flash-lite", "gemini-3.8-flash", GEMINI_MODEL)))
 OPENAI_MODEL_CHOICES = (OPENAI_MODEL,)
 PROVIDER_MODEL_CHOICES = {
@@ -195,8 +195,8 @@ def _ollama_status() -> dict:
         result["model_inventory"] = inventory
         result["vision_available"] = bool(vision_model and vision_model in names)
         result["vision_message"] = (
-            f"Local vision ready · {vision_model}" if result["vision_available"]
-            else (f"Install {vision_model} in the Clipper store to enable frame descriptions."
+            f"Ollama vision ready · {vision_model}" if result["vision_available"]
+            else (f"Install {vision_model} on the configured Ollama server to enable frame descriptions."
                   if vision_model else "Optional local vision model is not configured.")
         )
         try:
@@ -216,10 +216,10 @@ def _ollama_status() -> dict:
             result["version"] = str(version_response.json().get("version") or "Unknown")
         except (requests.RequestException, ValueError, TypeError):
             result["version"] = "Unknown"
-        result["message"] = "Ollama is ready." if text_models else "Ollama is running, but no text models are installed in its current store."
+        result["message"] = "Ollama is ready." if text_models else "Ollama is running, but no text models are installed on the configured server."
         save_model_inventory(inventory, result["loaded_models"], result["version"])
     except (requests.RequestException, ValueError):
-        result["message"] = f"Cannot reach the Clipper Ollama server at {OLLAMA_BASE_URL}. Start AI\\Scripts\\start-server.ps1."
+        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check that the RunPod SSH tunnel is open."
     return result
 
 
@@ -1162,7 +1162,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "Choose an installed vision-language model, or select None."})
                 return
             save_selected_models(text_model, vision_model)
-            append_ai_log(time.strftime("%Y-%m-%d %H:%M:%S"), "ai-settings", "Updated selected local text and vision models")
+            append_ai_log(time.strftime("%Y-%m-%d %H:%M:%S"), "ai-settings", "Updated selected Ollama text and vision models")
             self._json(200, {"ok": True, "ai": _ai_overview()})
             return
 

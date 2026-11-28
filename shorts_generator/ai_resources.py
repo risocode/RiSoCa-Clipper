@@ -121,7 +121,7 @@ def ensure_ai_layout(*, base_url: str, text_model: str, vision_model: str) -> No
 def read_ai_settings() -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "default_provider": "ollama",
-        "selected_text_model": os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+        "selected_text_model": os.getenv("OLLAMA_MODEL", "qwen3:32b-q8_0"),
         "selected_vision_model": os.getenv("OLLAMA_VISION_MODEL", ""),
     }
     try:
@@ -133,7 +133,7 @@ def read_ai_settings() -> dict[str, Any]:
     return defaults
 
 
-def selected_text_model(fallback: str = "qwen2.5:3b") -> str:
+def selected_text_model(fallback: str = "qwen3:32b-q8_0") -> str:
     return str(read_ai_settings().get("selected_text_model") or fallback)
 
 

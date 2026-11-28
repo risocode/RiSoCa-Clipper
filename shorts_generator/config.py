@@ -99,7 +99,7 @@ def _ollama_base_url() -> str:
 
 
 OLLAMA_BASE_URL = _ollama_base_url()
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:32b-q8_0").strip() or "qwen3:32b-q8_0"
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "").strip()
 ensure_ai_layout(
     base_url=OLLAMA_BASE_URL,
