@@ -105,8 +105,7 @@ def _ollama_base_url() -> str:
 
     if common_invalid or not (local_url or cloudflare_url):
         raise RuntimeError(
-            "OLLAMA_BASE_URL must be a loopback HTTP URL or the protected "
-            "https://ollama.risoca.xyz endpoint with both Cloudflare Access service-token values set."
+            "OLLAMA_BASE_URL must be a loopback HTTP URL or https://ollama.risoca.xyz with Access service-token values configured."
         )
     return value
 

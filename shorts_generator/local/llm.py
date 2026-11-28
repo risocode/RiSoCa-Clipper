@@ -35,7 +35,7 @@ def check_ollama(model: str = None) -> None:
     except requests.RequestException as exc:
         raise RuntimeError(
             f"Cannot reach Ollama at {OLLAMA_BASE_URL}. Check that the configured "
-            "local endpoint or protected Cloudflare Tunnel is running, then retry."
+            "configured Ollama endpoint is running and reachable, then retry."
         ) from exc
     except ValueError as exc:
         raise RuntimeError(f"Ollama at {OLLAMA_BASE_URL} returned invalid model data.") from exc

@@ -231,7 +231,7 @@ def _ollama_status() -> dict:
         result["message"] = "Ollama is ready." if text_models else "Ollama is running, but no text models are installed on the configured server."
         save_model_inventory(inventory, result["loaded_models"], result["version"])
     except (requests.RequestException, ValueError):
-        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check the RunPod pod and its protected Cloudflare Tunnel."
+        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check that the configured Ollama server is running and reachable."
     return result
 
 

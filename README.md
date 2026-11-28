@@ -54,13 +54,13 @@ Built for creators, agencies, and developers who don't want to pay $20â€“$3
 
 ## Windows Dashboard (Recommended for RiSoCa Cliper)
 
-1. Copy `.env.example` to `.env` and configure your providers. For RunPod Ollama, start an SSH tunnel to the pod first; the dashboard launcher does not install or start Ollama on this PC. On first use, `Start-Dashboard.ps1` creates a separate Python environment, installs packages, and opens http://127.0.0.1:8765.
+1. For a Windows dashboard, copy `.env.example` to `.env` and configure the provider. For the RunPod server, use the dedicated setup below. On first Windows use, `Start-Dashboard.ps1` creates a separate Python environment, installs packages, and opens http://127.0.0.1:8765.
 2. Paste a public YouTube link, choose 3â€“15 clips, video shape, source quality, AI provider/model, analysis depth, crop position, and captions, then choose **Create clips**.
 3. Follow the real download, transcription, video reconnaissance, highlight research, and rendering updates. The analysis panel reports scene and candidate counts. Play clips in the page, inspect researched alternatives, or open the job's output folder.
 4. Open **Jobs** to browse finished work, view its clips, reopen its output folder, or clip the same video again. **New clipping** starts a fresh job for another link.
 5. To stop the background dashboard, run `.\Stop-Dashboard.ps1`. Stopping the dashboard does not stop unrelated Python, FFmpeg, or Ollama processes. A running job can be stopped from **Stop job** in the page.
 
-The dashboard binds to 127.0.0.1:8765. With the default remote Ollama setup, an SSH tunnel maps 127.0.0.1:11435 on this PC to 127.0.0.1:11434 on RunPod. No model weights are stored on this PC. Keep the SSD connected and do not run the project on both computers at once.
+The Windows dashboard binds to 127.0.0.1:8765. If Windows runs the pipeline while Ollama runs on RunPod, forward the pod Ollama port to local port 11435 over SSH. For the full pipeline on RunPod, follow the server setup below; keep model weights and generated files on the server volume.
 
 New dashboard jobs are saved under Output\Clips inside the SSD project folder. Existing clip folders are not moved or overwritten; if a title folder already exists, a number is added. Job history and caches stay under AI\History and AI\Cache on the SSD.
 
@@ -126,31 +126,41 @@ Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-cl
 
 ## Usage
 
-### Local Clipper with RunPod Ollama (Windows)
+### RunPod GPU server (no Cloudflare)
 
-The Windows app runs downloading, transcription, and FFmpeg locally. Ollama model requests go to the RunPod GPU through a Cloudflare Tunnel and a Cloudflare Access Service Auth policy. This keeps the model on RunPod and the HTTP endpoint private behind Access. The SSH command shown in the RunPod console can manage the pod, but its SSH proxy does not support this app's port-forwarding connection.
+The RunPod deployment runs downloading, transcription, Ollama, and FFmpeg on the GPU pod. Keep Git code and Python packages on `/opt/RiSoCa-Clipper` (native Linux filesystem); use `/workspace` only for persistent model files, caches, settings, logs, and rendered clips. The dashboard binds to `127.0.0.1` and must be reached through SSH port forwarding.
 
-1. In Cloudflare Zero Trust, create a Tunnel named `risoca-runpod-ollama` and install/run its connector on the RunPod pod. Keep the tunnel token private.
-2. Add a published application route with hostname `ollama.risoca.xyz` and service URL `http://localhost:11434`.
-3. Create a self-hosted Access application for `ollama.risoca.xyz`, then add a **Service Auth** policy that allows a dedicated service token. Do not add a public Allow policy.
-4. Create a Cloudflare Access Service Token. Copy its Client ID and Client Secret into `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in the local `.env`; never commit `.env` or paste these values into chat.
-5. Set `OLLAMA_BASE_URL=https://ollama.risoca.xyz` and select model names already installed on RunPod. In another PowerShell window, run `Start-Dashboard.ps1`.
+From the RunPod shell, after the repository exists at `/opt/RiSoCa-Clipper`:
 
-Cloudflare Tunnel maps the public hostname to a service listening on the pod, while Access service-token headers authenticate the Clipper's HTTP requests. See [Cloudflare Tunnel setup](https://developers.cloudflare.com/tunnel/get-started/) and [Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+```bash
+cd /opt/RiSoCa-Clipper
+git pull --ff-only origin main
+./runpod/setup.sh
+./runpod/start-ollama.sh
+./runpod/start-dashboard.sh
+```
 
-Do not run `AI\Scripts\start-server.ps1` for this setup; it starts a local Ollama process. Completed clips can also be copied to a private Cloudflare R2 bucket. Set `R2_AUTO_UPLOAD=true` after configuring the bucket and S3 API credentials in `.env`. The dashboard then shows a short-lived Cloudflare download link for each uploaded clip; the local MP4 remains available if an upload fails. Check the R2 credentials with `.venv-$env:COMPUTERNAME\Scripts\python.exe -m shorts_generator.r2_storage` (read-only bucket listing). The project still has no RunPod job worker; downloader and FFmpeg processing currently run on this Windows PC. The dashboard remains local at `http://127.0.0.1:8765`.
+Setup installs FFmpeg, Python dependencies, and Ollama if its server binary is missing. It creates `.env.runpod` from `.env.runpod.example` only if needed. It does not edit `.env`, delete existing `/workspace` contents, install a model, or use Cloudflare. Ollama uses `/workspace/risoca-ai/models`; project cache and settings, source downloads, logs, and clips use other folders under `/workspace/risoca-ai`. If the selected model is not available in that existing model store, the script stops without downloading anything.
 
-Run the complete local pipeline on a YouTube URL:
+To open the dashboard on your PC, use the pod's **SSH over exposed TCP** IP/port from RunPod and keep this PowerShell connection open, then visit `http://127.0.0.1:8765`:
 
-    .\.venv-$env:COMPUTERNAME\Scripts\python.exe .\main.py "https://www.youtube.com/watch?v=VIDEO_ID" --mode local --num-clips 3 --aspect-ratio 9:16 --format 480
+```powershell
+ssh -N -L 8765:127.0.0.1:8765 -p <POD_SSH_PORT> -i "$env:USERPROFILE\.ssh\runpod_risoca_pc" root@<POD_PUBLIC_IP>
+```
 
-Dashboard clips are saved under `D:\Youtube Clips` by default. Change the output folder in the dashboard's Settings page; the absolute destination is saved for future sessions. Existing clips are never moved or overwritten.
+Stop only the dashboard process with `./runpod/stop-dashboard.sh`. That does not stop RunPod billing; stop the pod in the RunPod Console when you are finished. Do not expose port 8765 publicly.
 
-Add `--captions` to burn the timed transcript captions into each MP4. Temporary caption sidecars are deleted after rendering.
+### Windows dashboard using RunPod Ollama
 
-The verified sample run for this PC was:
+This option runs downloading, transcription, and FFmpeg locally on Windows while sending model requests to Ollama on RunPod. From PowerShell, use the pod's current exposed TCP IP and port:
 
-    .\.venv-$env:COMPUTERNAME\Scripts\python.exe .\main.py "https://www.youtube.com/watch?v=-qIhJhkv9TM" --mode local --num-clips 3 --aspect-ratio 9:16 --format 1080 --captions --output-json output\gta6_fails_8_results_captioned.json
+```powershell
+ssh -N -L 11435:127.0.0.1:11434 -p <POD_SSH_PORT> -i "$env:USERPROFILE\.ssh\runpod_risoca_pc" root@<POD_PUBLIC_IP>
+```
+
+Keep that connection open and set `OLLAMA_BASE_URL=http://127.0.0.1:11435` for the Windows dashboard. No Cloudflare Tunnel or Access token is needed. Cloudflare R2 is a separate optional integration and remains disabled unless explicitly configured.
+
+The full RunPod dashboard and Windows dashboard are two separate ways to run the pipeline; this repository does not currently provide a separate worker API service. The server scripts above run the existing complete pipeline directly on the pod.
 
 ### Single video (API mode â€” default)
 
