@@ -1,0 +1,133 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from shorts_generator.local.clipper import (
+    _crop_dimensions,
+    _write_clip_ass_captions,
+    _write_clip_captions,
+)
+
+
+class NativeCropResolutionTests(unittest.TestCase):
+    def test_portrait_crop_uses_source_pixels_without_upscaling(self):
+        self.assertEqual(_crop_dimensions(1920, 1080, "9:16"), (608, 1080))
+        self.assertEqual(_crop_dimensions(854, 480, "9:16"), (270, 480))
+
+    def test_square_crop_uses_native_source_pixels(self):
+        self.assertEqual(_crop_dimensions(1920, 1080, "1:1"), (1080, 1080))
+
+
+class ClipCaptionTests(unittest.TestCase):
+    def test_srt_is_trimmed_and_shifted_to_clip_time(self):
+        segments = [
+            {"start": 9.0, "end": 10.2, "text": "before clip"},
+            {"start": 10.0, "end": 11.0, "text": "opening line"},
+            {"start": 11.5, "end": 13.0, "text": "ending line"},
+            {"start": 13.0, "end": 14.0, "text": "after clip"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = str(Path(tmp) / "short.mp4")
+            caption_path = _write_clip_captions(segments, 10.5, 12.0, output)
+            text = Path(caption_path).read_text(encoding="utf-8-sig")
+        self.assertIn("00:00:00,000 --> 00:00:00,500", text)
+        self.assertIn("00:00:01,000 --> 00:00:01,500", text)
+        self.assertNotIn("before clip", text)
+        self.assertNotIn("after clip", text)
+
+    def test_long_caption_text_is_wrapped_into_readable_lines(self):
+        text = "This is a long spoken sentence that should wrap into shorter lines for a vertical clip."
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_captions(
+                [{"start": 0.0, "end": 8.0, "text": text}], 0.0, 8.0,
+                str(Path(tmp) / "short.mp4"),
+            )
+            srt = Path(caption_path).read_text(encoding="utf-8-sig")
+        caption_lines = srt.split("\n", 2)[2].strip().splitlines()
+        self.assertGreater(len(caption_lines), 1)
+        self.assertTrue(all(len(line) <= 34 for line in caption_lines))
+        self.assertEqual(" ".join(caption_lines), text)
+
+    def test_word_timed_srt_uses_the_spoken_word_boundaries(self):
+        words = [
+            {"start": 5.0, "end": 5.15, "word": "I"},
+            {"start": 5.15, "end": 5.35, "word": " know"},
+            {"start": 5.35, "end": 5.52, "word": " the"},
+            {"start": 5.52, "end": 5.87, "word": " answer"},
+            {"start": 5.87, "end": 5.90, "word": "."},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_captions(
+                [{"start": 5.0, "end": 6.0, "text": "I know the answer.", "words": words}],
+                5.0, 9.0, str(Path(tmp) / "short.mp4"),
+            )
+            srt = Path(caption_path).read_text(encoding="utf-8-sig")
+        self.assertIn("00:00:00,000 --> 00:00:00,900", srt)
+        self.assertIn("I know the answer.", srt)
+
+    def test_ass_highlights_each_word_at_its_own_time_and_supports_red(self):
+        words = [
+            {"start": 5.0, "end": 5.15, "word": "I"},
+            {"start": 5.15, "end": 5.35, "word": " know"},
+            {"start": 5.35, "end": 5.52, "word": " the"},
+            {"start": 5.52, "end": 5.87, "word": " answer"},
+            {"start": 5.87, "end": 5.90, "word": "."},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_ass_captions(
+                [{"start": 5.0, "end": 6.0, "text": "I know the answer.", "words": words}],
+                5.0, 9.0, str(Path(tmp) / "short.mp4"), 608, 1080,
+                caption_position="bottom", highlight_color="red",
+            )
+            ass = Path(caption_path).read_text(encoding="utf-8-sig")
+        events = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+        self.assertEqual(len(events), 4)
+        self.assertIn("Dialogue: 0,0:00:00.00,0:00:00.15", events[0])
+        self.assertIn(r"{\c&H000000FF&\b1}I{\rDefault}", events[0])
+        self.assertIn(r"{\c&H000000FF&\b1}know{\rDefault}", events[1])
+        for word in ("I", "know", "the", "answer."):
+            self.assertIn(word, ass)
+        style = next(line for line in ass.splitlines() if line.startswith("Style: Default,"))
+        fields = style.removeprefix("Style: Default,").split(",")
+        self.assertEqual(fields[17], "2")  # Bottom Center is the default.
+        self.assertEqual(fields[1], "52")
+
+    def test_center_position_and_caption_style_settings_are_written_to_ass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_ass_captions(
+                [{"start": 0.0, "end": 2.0, "text": "Centered text."}],
+                0.0, 2.0, str(Path(tmp) / "center.mp4"), 608, 1080,
+                caption_position="center", font_size=68, font_family="Arial",
+                font_style="italic", outline=5, shadow=2,
+            )
+            ass = Path(caption_path).read_text(encoding="utf-8-sig")
+        fields = next(line for line in ass.splitlines() if line.startswith("Style: Default,")).removeprefix("Style: Default,").split(",")
+        self.assertEqual((fields[0], fields[1], fields[6], fields[7]), ("Arial", "68", "0", "-1"))
+        self.assertEqual((fields[15], fields[16], fields[17]), ("5", "2", "5"))
+
+    def test_legacy_segment_timing_still_generates_plain_ass_captions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_ass_captions(
+                [{"start": 10.0, "end": 12.0, "text": "A readable fallback caption."}],
+                10.0, 12.0, str(Path(tmp) / "short.mp4"), 608, 1080,
+            )
+            ass = Path(caption_path).read_text(encoding="utf-8-sig")
+        self.assertIn("Dialogue: 0,0:00:00.00,0:00:02.00", ass)
+        self.assertIn(r"A readable\Nfallback caption.", ass)
+
+    def test_long_caption_text_is_wrapped_into_readable_lines(self):
+        text = "This is a long spoken sentence that should wrap into shorter lines for a vertical clip."
+        with tempfile.TemporaryDirectory() as tmp:
+            caption_path = _write_clip_captions(
+                [{"start": 0.0, "end": 8.0, "text": text}], 0.0, 8.0,
+                str(Path(tmp) / "short.mp4"),
+            )
+            srt = Path(caption_path).read_text(encoding="utf-8-sig")
+        caption_lines = srt.split("\n", 2)[2].strip().splitlines()
+        self.assertGreater(len(caption_lines), 1)
+        self.assertTrue(all(len(line) <= 34 for line in caption_lines))
+        self.assertEqual(" ".join(caption_lines), text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a0d12">
+<title>RiSoCa Clipper</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #07111e; --panel: #0c1928; --line: #1e3c5c;
+  --muted: #91a2b7; --text: #f4f7fb; --lime: #ffd21f;
+  --red: #ff6878; --radius: 17px; --shadow: 0 24px 70px #0006;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; color: var(--text);
+  background: linear-gradient(128deg,transparent 54%,#10274188 54.1%,transparent 73%),
+              radial-gradient(ellipse at 0% 42%,#604b0d32,transparent 35%),
+              radial-gradient(ellipse at 85% -14%,#23476d66,transparent 38%),var(--bg);
+  font: 14px/1.5 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+}
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+a { color: inherit; }
+.shell { width: min(1420px, calc(100% - 64px)); margin: 0 auto; padding: 18px 0 54px; }
+.page-view { min-height: 380px; animation: page-in .18s ease-out; }
+@keyframes page-in { from { opacity: .45; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+.page-intro { margin: 22px 0 18px; padding: 19px 22px; border: 1px solid #203f5e; border-radius: 15px; background: linear-gradient(120deg,#102238,#0b1725 72%); }
+.page-intro .eyebrow { margin-bottom: 4px; }
+.page-intro h1 { margin: 0; font: 700 29px/1.15 'Segoe UI',system-ui,sans-serif; letter-spacing: -.8px; }
+.page-intro p { margin: 5px 0 0; color: #a9b8c9; font-size: 12px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 29px; padding-bottom: 14px; border-bottom: 1px solid #20364e; }
+.brand { display: flex; align-items: center; gap: 11px; font: 700 15px 'Segoe UI', system-ui, sans-serif; letter-spacing: -.3px; }
+.brand-mark { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(145deg,#ffe95b,#f3bd00); display: grid; place-items: center; color: #171708; font-weight: 900; box-shadow: 0 6px 22px #ffd21f38; }
+.brand small { display: block; color: var(--muted); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; }
+.main-nav { display: flex; align-items: center; gap: 7px; margin: 0 auto; }
+.nav-item { display: inline-flex; align-items: center; gap: 8px; min-height: 39px; padding: 0 14px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: #c0cbd9; font-size: 12px; font-weight: 600; transition: background .16s,border-color .16s,color .16s; }
+.nav-item:hover { border-color: #254664; background: #10243a; color: white; }
+.nav-item.active { border-color: #d1a900; background: linear-gradient(180deg,#242719,#181a16); color: #fff4b2; box-shadow: 0 0 18px #ffd21f1c; }
+.nav-icon { color: var(--lime); font-size: 15px; line-height: 1; }
+.top-right { display: flex; align-items: center; gap: 10px; }
+.pill { display: inline-flex; align-items: center; gap: 8px; max-width: 340px; padding: 8px 13px; border: 1px solid #224669; border-radius: 999px; background: #0c1b2b; color: #d3ddea; font-size: 12px; }
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #596675; }
+.dot.good { background: #72ef34; box-shadow: 0 0 12px #72ef3488; }
+.dot.bad { background: var(--red); }
+.top-link { padding: 8px 10px; border-radius: 9px; color: #a5afbc; font-size: 12px; text-decoration: none; }
+.top-link:hover { background: #ffffff0b; color: white; }
+.hero { display: grid; grid-template-columns: 1.12fr .88fr; align-items: center; gap: 32px; margin: 8px 0 24px; }
+.eyebrow { margin-bottom: 9px; color: var(--lime); font-size: 11px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; }
+.hero h1 { max-width: 720px; margin: 0; font: 700 clamp(36px,5.2vw,52px)/1.02 'Segoe UI',system-ui,sans-serif; letter-spacing: -1.9px; }
+.hero h1 span { color: var(--lime); }
+.hero p { margin: 11px 0 0; color: #b2bfd0; font-size: 14px; }
+.feature-rail { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: stretch; }
+.feature-card { display: grid; align-content: center; justify-items: center; gap: 5px; min-height: 100px; padding: 8px 15px; border-right: 1px solid #29445f; text-align: center; }
+.feature-card:last-child { border-right: 0; }
+.feature-icon { color: var(--lime); font-size: 28px; line-height: 1; text-shadow: 0 0 20px #ffd21f36; }
+.feature-card strong { font-size: 14px; }
+.feature-card span:last-child { color: #a1afc1; font-size: 10px; }
+.panel { border: 1px solid #244a70; border-radius: var(--radius); background: linear-gradient(145deg,#101e2e,#0b1725 65%); box-shadow: var(--shadow); }
+.create-panel { margin-bottom: 15px; padding: 19px 20px 17px; }
+.url-row { display: grid; grid-template-columns: minmax(0,1fr) 176px; gap: 12px; }
+.url-wrap { position: relative; min-width: 0; }
+.url-wrap .field { height: 48px; padding-left: 53px; padding-right: 46px; }
+.url-icon { position: absolute; z-index: 1; left: 17px; top: 50%; color: var(--lime); font-size: 17px; transform: translateY(-50%); }
+.clear-url { position: absolute; top: 50%; right: 12px; display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: #b8c5d4; font-size: 20px; transform: translateY(-50%); }
+.clear-url:hover { background: #ffffff12; color: white; }
+.field { width: 100%; min-width: 0; padding: 11px 12px; border: 1px solid #284764; border-radius: 11px; outline: none; background: #081421; color: var(--text); transition: border-color .15s, box-shadow .15s; }
+.field:focus { border-color: #e6b900; box-shadow: 0 0 0 3px #ffd21f18; }
+.field::placeholder { color: #708197; }
+.url-field { height: 45px; }
+.primary { min-height: 45px; padding: 0 18px; border: 1px solid #f5c500; border-radius: 11px; background: linear-gradient(180deg,#ffe04a,#f5c400); color: #171708; font-weight: 800; white-space: nowrap; box-shadow: 0 7px 20px #ffd21f1d; transition: transform .15s,filter .15s; }
+.primary:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.primary:disabled { transform: none; opacity: .52; cursor: wait; }
+.control-row { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 13px; margin-top: 14px; }
+.control { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.control label, .label { color: #b6c4d5; font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.control select { width: 100%; height: 39px; padding: 0 10px; border: 1px solid #294968; border-radius: 10px; outline: none; background: #091625; color: #edf2f8; font-size: 12px; }
+.control select:focus { border-color: #e6b900; }
+.control input[type=range] { width: 100%; accent-color: var(--lime); }
+.range-value { color: var(--lime); font-size: 11px; font-weight: 700; }
+.render-settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+.render-settings-preview { display: flex; align-items: center; gap: 16px; margin-top: 18px; padding: 14px; border: 1px solid #203f5e; border-radius: 12px; background: #091625; }
+.preview-phone { position: relative; display: flex; width: 112px; height: 196px; flex: none; align-items: center; justify-content: center; overflow: hidden; border: 2px solid #65788b; border-radius: 13px; background: radial-gradient(ellipse at 45% 43%,#ba7446 0 12%,transparent 13%),linear-gradient(145deg,#283c54,#86613f 46%,#151d29); }
+.preview-subject { position: absolute; top: 29%; width: 39px; height: 74px; border-radius: 48% 48% 25% 25%; background: linear-gradient(#202d3b 0 22%,#bb8b66 23% 41%,#283449 42%); opacity: .88; }
+.preview-caption { position: absolute; left: 7%; right: 7%; bottom: 12%; color: #fff; font-weight: 700; line-height: 1.05; text-align: center; overflow-wrap: anywhere; -webkit-text-stroke: .7px #050505; text-shadow: 1px 2px 3px #000, -1px -1px 2px #000; }
+.preview-caption.center { top: 50%; bottom: auto; transform: translateY(-50%); }
+.render-preview-copy { max-width: 420px; color: #9eafc3; font-size: 11px; }
+.render-preview-copy strong { display: block; margin-bottom: 4px; color: #edf2f8; font-size: 12px; }
+.output-path-status { margin-top: 7px; color: #a9b8c9; font: 11px/1.45 Consolas,monospace; overflow-wrap: anywhere; }
+.advanced { margin-top: 15px; padding: 12px 14px 0; border: 1px solid #203f5f; border-radius: 13px; background: #0a1725; }
+.advanced summary { display: flex; align-items: center; gap: 8px; color: var(--lime); font-size: 12px; font-weight: 700; cursor: pointer; list-style: none; }
+.advanced summary:before { content: '＋'; color: var(--lime); font-size: 15px; }
+.advanced[open] summary:before { content: '−'; }
+.advanced-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 13px; padding: 13px 0 3px; }
+.small-toggle { display: flex; height: 39px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #294968; border-radius: 10px; background: #091625; color: #d9e1eb; font-size: 11px; }
+.small-toggle input { accent-color: var(--lime); }
+.tiny-note { margin-top: 9px; color: #798596; font-size: 10px; }
+.job-panel { display: none; margin-bottom: 15px; padding: 18px 20px; }
+.job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.job-title { margin: 0; font: 700 18px 'Segoe UI',system-ui,sans-serif; }
+.job-sub { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.job-actions, .result-tools { display: flex; flex-wrap: wrap; gap: 7px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 11px; border: 1px solid #315271; border-radius: 9px; background: #102239; color: #dce5ef; font-size: 11px; text-decoration: none; }
+.btn:hover { border-color: #55799b; background: #172d47; }
+.btn.danger { border-color: #713f46; color: #ff9aa4; }
+.progress-meta { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; color: #d0dbea; font-size: 12px; font-weight: 600; }
+.progress-track { position: relative; height: 10px; overflow: visible; border-radius: 99px; background: #1d3958; box-shadow: inset 0 1px 3px #0007; }
+.progress-fill { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg,#eab700,#ffda28); box-shadow: 0 0 13px #ffd21f4c; transition: width .7s cubic-bezier(.2,.8,.2,1); }
+.progress-track.active::after { position: absolute; top: 50%; left: clamp(4px,var(--progress-edge,0%),calc(100% - 4px)); width: 8px; height: 8px; border-radius: 50%; background: #fff2a1; box-shadow: 0 0 11px 3px #ffd21f88; content: ""; opacity: .9; transform: translate(-50%,-50%); animation: progress-glow 1.4s ease-in-out infinite alternate; }
+@keyframes progress-glow { from { opacity: .45; box-shadow: 0 0 5px 1px #ffd21f55; } to { opacity: 1; box-shadow: 0 0 14px 4px #ffd21faa; } }
+.stages { display: grid; grid-template-columns: repeat(7,1fr); gap: 8px; margin: 14px 0 10px; }
+.stage { display: flex; align-items: center; gap: 6px; color: #606d7d; font-size: 10px; }
+.stage b { display: grid; width: 17px; height: 17px; flex: none; place-items: center; border: 1px solid #36414e; border-radius: 50%; font-size: 9px; }
+.stage.active { color: #fff3b3; }
+.stage.active b { border-color: var(--lime); background: var(--lime); color: #171708; box-shadow: 0 0 14px #ffd21f55; }
+.stage.done { color: #f5d746; }
+.stage.done b { border-color: #aa8b13; color: var(--lime); }
+.log-box { max-height: 115px; overflow: auto; margin-top: 10px; padding: 8px 9px; border: 1px solid #244562; border-radius: 11px; background: #091625; color: #aab8c9; font-size: 10px; }
+.log-line { display: flex; gap: 9px; padding: 2px 0; }
+.log-time { color: #7d94ac; white-space: nowrap; }
+.analysis-stats { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; margin-top: 11px; }
+.analysis-stat { padding: 8px 10px; border: 1px solid #203f5e; border-radius: 9px; background: #091625; }
+.analysis-stat b { display: block; color: var(--lime); font-size: 15px; line-height: 1.2; }
+.analysis-stat span { color: #91a2b7; font-size: 9px; text-transform: uppercase; letter-spacing: .05em; }
+.history-panel { margin: 0 0 16px; padding: 16px 18px; }
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.history-head h2 { margin: 0; font: 650 16px 'Segoe UI',system-ui,sans-serif; }
+.history-head p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.history-list { display: grid; gap: 8px; }
+.history-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; box-shadow: none; }
+.history-info { min-width: 0; }
+.history-info strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.history-info span { display: block; margin-top: 2px; color: #95a7bb; font-size: 10px; }
+.history-actions { display: flex; flex: none; flex-wrap: wrap; gap: 6px; }
+.history-empty { padding: 16px; border: 1px dashed #294968; border-radius: 10px; color: #93a5ba; font-size: 11px; text-align: center; }
+.settings-panel { padding: 21px; }
+.settings-panel .advanced-grid { padding-top: 0; }
+.settings-note { display: flex; gap: 12px; margin-top: 17px; padding: 12px 14px; border: 1px solid #4b441b; border-radius: 10px; background: #211d0e; color: #ecd978; font-size: 11px; }
+.settings-note span { color: #c1bb9f; }
+.error-box { margin-top: 11px; padding: 10px 12px; border: 1px solid #59333a; border-radius: 9px; background: #27161c; color: #ffabb4; font-size: 12px; }
+.result-header { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin: 25px 0 11px; }
+.result-header h2 { margin: 0; font: 600 20px 'Segoe UI',system-ui,sans-serif; letter-spacing: -.5px; }
+.result-header p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.clips { display: grid; gap: 12px; }
+.clip-card { display: grid; grid-template-columns: minmax(150px,212px) minmax(0,1fr); gap: 15px; overflow: hidden; padding: 13px; }
+.preview-wrap { position: relative; align-self: start; aspect-ratio: 9/16; max-height: 318px; overflow: hidden; border-radius: 11px; background: #07090d; }
+.preview-wrap video { width: 100%; height: 100%; background: #050609; object-fit: contain; }
+.clip-number { position: absolute; top: 8px; left: 8px; padding: 4px 7px; border: 1px solid #ffffff20; border-radius: 7px; background: #0a0d12d9; font-size: 10px; }
+.clip-main { min-width: 0; }
+.clip-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+.clip-meta strong { font: 600 13px 'Segoe UI',system-ui,sans-serif; }
+.quality { color: #9aa6b4; font-size: 10px; white-space: nowrap; }
+.editor-field { display: grid; gap: 5px; margin-bottom: 9px; }
+.editor-field label { color: #96a1af; font-size: 10px; font-weight: 600; }
+.editor-field textarea { min-height: 69px; resize: vertical; line-height: 1.45; }
+.tag-input { min-height: 38px; }
+.hook-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+.hook-head .hint { color: #758294; font-size: 10px; }
+.hooks { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
+.hook-choice { position: relative; display: flex; min-width: 0; align-items: flex-start; gap: 7px; padding: 8px; border: 1px solid #303b49; border-radius: 9px; background: #0c1118; transition: border .15s,background .15s; }
+.hook-choice.selected { border-color: #90bd43; background: #1b2514; }
+.hook-choice input[type=radio] { flex: none; margin: 2px 0 0; accent-color: var(--lime); }
+.hook-choice input[type=text] { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: #e5ebf2; font-size: 11px; }
+.hook-choice:focus-within { border-color: #99c94e; }
+.clip-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.clip-actions .left, .clip-actions .right { display: flex; flex-wrap: wrap; gap: 6px; }
+.upload-hint { margin-top: 9px; color: #778493; font-size: 10px; }
+.clip-explanation { margin: 9px 0; padding: 9px 10px; border-left: 2px solid var(--lime); background: #0a1724; color: #c4cfdd; font-size: 11px; }
+.clip-explanation .reason { margin-top: 4px; color: #97a9bc; }
+.timing-row { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 7px; margin: 10px 0; }
+.timing-row label { display: grid; gap: 4px; color: #91a2b7; font-size: 9px; }
+.timing-row input { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid #284764; border-radius: 8px; background: #081421; color: var(--text); }
+.accept-toggle { display: inline-flex; align-items: center; gap: 7px; margin: 2px 0 9px; color: #c3ceda; font-size: 11px; }
+.accept-toggle input { accent-color: var(--lime); }
+.clip-card.rejected { opacity: .55; }
+.alternatives { display: grid; gap: 8px; margin-top: 15px; }
+.candidate-card { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 11px 13px; }
+.candidate-card h3 { margin: 0; font-size: 12px; }
+.candidate-card p { margin: 3px 0 0; color: #94a6ba; font-size: 10px; }
+.candidate-score { color: var(--lime); font-size: 11px; white-space: nowrap; }
+.upload-warning { margin: 14px 2px; color: #778493; font-size: 10px; }
+.empty { padding: 27px; color: #7f8b9a; font-size: 12px; text-align: center; }
+.empty strong { display: block; margin-bottom: 5px; color: #c7d0da; font: 600 14px 'Segoe UI',system-ui,sans-serif; }
+.toast { position: fixed; right: 20px; bottom: 20px; max-width: 360px; padding: 10px 14px; border-radius: 10px; background: #e5f5c6; color: #19220d; box-shadow: var(--shadow); font-size: 12px; font-weight: 600; opacity: 0; pointer-events: none; transform: translateY(8px); transition: .2s; }
+.toast.show { opacity: 1; transform: translateY(0); }
+.ai-panel { margin: 0 0 15px; padding: 18px 20px; }
+.ai-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+.ai-panel-head h2 { margin: 0; font: 650 18px 'Segoe UI',system-ui,sans-serif; }
+.ai-panel-head p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.ai-health { display: inline-flex; align-items: center; gap: 7px; color: #cbd7e5; font-size: 11px; }
+.ai-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin: 11px 0; }
+.ai-stat { min-width: 0; padding: 10px 11px; border: 1px solid #203f5e; border-radius: 10px; background: #091625; }
+.ai-stat strong { display: block; color: var(--lime); font-size: 14px; }
+.ai-stat span { display: block; color: #91a2b7; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; }
+.ai-path { overflow-wrap: anywhere; color: #ced9e7; font: 11px/1.45 Consolas,monospace; }
+.ai-management { display: grid; grid-template-columns: minmax(230px,.8fr) minmax(0,1.2fr); gap: 11px; margin-top: 11px; }
+.ai-box { min-width: 0; padding: 12px; border: 1px solid #203f5e; border-radius: 11px; background: #091625; }
+.ai-box h3 { margin: 0 0 9px; font-size: 12px; }
+.ai-box .control { margin-bottom: 9px; }
+.ai-box .btn { margin: 3px 4px 0 0; }
+.ai-inventory { display: grid; gap: 6px; }
+.ai-model-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 8px; border: 1px solid #1c3853; border-radius: 8px; color: #dbe4ee; font-size: 10px; }
+.ai-model-row small { color: #91a2b7; }
+.ai-model-row .selected { color: var(--lime); }
+.ai-logs { margin-top: 10px; padding: 9px 11px; border: 1px solid #203f5e; border-radius: 10px; background: #091625; }
+.ai-logs summary { color: #c5d2e0; cursor: pointer; font-size: 11px; }
+.ai-logs pre { max-height: 180px; overflow: auto; margin: 8px 0 0; color: #9fb0c2; white-space: pre-wrap; font: 10px/1.55 Consolas,monospace; }
+.hidden { display: none !important; }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+@media(max-width:1040px) { .control-row { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media(max-width:760px) {
+  .shell { width: min(100% - 28px,680px); padding-top: 14px; }
+  .topbar { flex-wrap: wrap; margin-bottom: 24px; }
+  .main-nav { order: 3; width: 100%; justify-content: space-between; margin: 0; }
+  .nav-item { flex: 1; justify-content: center; padding: 0 8px; }
+  .top-right { margin-left: auto; }
+  .hero { grid-template-columns: 1fr; }
+  .feature-rail { margin-top: 4px; }
+  .feature-card { min-height: 82px; padding: 6px; }
+  .feature-card strong { font-size: 12px; }
+  .feature-card span:last-child { font-size: 9px; }
+  .control-row, .advanced-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .clip-card { grid-template-columns: 130px minmax(0,1fr); gap: 11px; padding: 10px; }
+  .preview-wrap { max-height: 270px; }
+  .hooks { grid-template-columns: 1fr; }
+  .clip-meta { align-items: flex-start; flex-direction: column; gap: 3px; }
+  .clip-actions { align-items: flex-start; flex-direction: column; }
+  .stages { gap: 4px; }
+  .stage { align-items: flex-start; flex-direction: column; font-size: 9px; }
+  .analysis-stats { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .ai-management { grid-template-columns: 1fr; }
+  .ai-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .job-head, .result-header { align-items: flex-start; flex-direction: column; }
+}
+@media(max-width:500px) {
+  .shell { width: calc(100% - 18px); }
+  .top-link { display: none; }
+  .pill { max-width: 210px; padding: 6px 8px; font-size: 10px; }
+  .brand { font-size: 13px; }
+  .hero h1 { font-size: 34px; }
+  .create-panel, .job-panel { padding: 12px; }
+  .url-row, .clip-card { grid-template-columns: 1fr; }
+  .url-row .primary { height: 41px; }
+  .feature-icon { font-size: 22px; }
+  .preview-wrap { width: min(100%,190px); max-height: 280px; margin: auto; }
+  .clip-meta { align-items: center; flex-direction: row; }
+  .control-row { gap: 7px; }
+  .analysis-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .timing-row { grid-template-columns: 1fr 1fr; }
+  .timing-row button { grid-column: 1 / -1; }
+  .candidate-card { grid-template-columns: 1fr; }
+  .history-card { align-items: flex-start; flex-direction: column; }
+  .field { padding: 9px; }
+  .result-tools { width: 100%; }
+  .result-tools .btn { flex: 1; }
+}
+/* Layout polish: shared alignment, steadier spacing, and a wider work area. */
+.shell { width: min(1580px, calc(100% - 48px)); padding: clamp(16px,2vw,24px) 0 58px; }
+.topbar { display: grid; grid-template-columns: minmax(220px,1fr) auto minmax(280px,1fr); align-items: center; gap: clamp(12px,1.5vw,24px); margin-bottom: clamp(24px,3vw,38px); padding-bottom: 16px; }
+.main-nav { justify-self: center; gap: clamp(3px,.6vw,9px); margin: 0; }
+.top-right { justify-self: end; min-width: 0; }
+.pill { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hero { grid-template-columns: minmax(0,1.12fr) minmax(420px,.88fr); gap: clamp(24px,4vw,60px); margin: 10px 0 28px; }
+.hero > div:first-child { min-width: 0; }
+.hero p { max-width: 760px; line-height: 1.65; }
+.feature-card { min-height: 106px; }
+.create-panel { padding: clamp(18px,2vw,26px) clamp(18px,2.4vw,34px) clamp(16px,1.8vw,22px); }
+.control-row { align-items: end; gap: clamp(9px,1vw,15px); }
+.control label { display: flex; min-height: 24px; align-items: flex-end; line-height: 1.25; }
+.advanced-grid { align-items: end; }
+.small-toggle { align-self: end; }
+.job-panel {
+  position: relative; isolation: isolate; width: 100%; min-width: 0; min-height: 244px; overflow: hidden;
+  margin: 20px 0; padding: clamp(22px,2.3vw,34px) clamp(22px,3vw,44px);
+  border-color: #315b82;
+  background: radial-gradient(ellipse at 10% -30%,#24476a99,transparent 56%),linear-gradient(145deg,#111f30,#0a1726 68%);
+  box-shadow: 0 24px 74px #0008, inset 0 1px #c6e1ff0b;
+}
+.job-panel::before { position: absolute; z-index: -1; top: 0; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg,#ffd21f,#ffd21f55 36%,transparent 82%); content: ""; }
+.job-head { align-items: center; padding-bottom: 16px; border-bottom: 1px solid #ffffff10; }
+.job-title { display: flex; align-items: center; gap: 11px; font-size: 20px; letter-spacing: -.25px; }
+.job-title::before { display: grid; width: 36px; height: 36px; flex: none; place-items: center; border: 1px solid #ffd21f4d; border-radius: 11px; background: #ffd21f14; color: var(--lime); content: "▶"; font-size: 13px; box-shadow: inset 0 1px #ffffff12; }
+.job-sub { margin: 4px 0 0 47px; font-size: 12px; }
+.job-actions { align-items: center; }
+.job-actions .btn { min-height: 38px; padding-inline: 14px; }
+.progress-meta { margin: 19px 0 9px; font-size: 12px; }
+.progress-meta #stageLabel { color: #f3f6fa; font-size: 13px; }
+.progress-meta #elapsed { min-width: 56px; color: #bdcad9; font-variant-numeric: tabular-nums; text-align: right; }
+.progress-track { height: 12px; border: 1px solid #355777; background: #152b43; }
+.progress-fill { background: linear-gradient(90deg,#f0b900,#ffdc35); }
+.stages { grid-template-columns: repeat(7,minmax(0,1fr)); gap: 9px; margin: 16px 0 12px; }
+.stage { min-width: 0; min-height: 38px; padding: 7px 9px; overflow: hidden; border: 1px solid #29435d; border-radius: 10px; background: #0a1725; color: #8799ad; font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.stage b { width: 20px; height: 20px; border-color: #3b5874; background: #101f30; font-size: 10px; }
+.stage.active { border-color: #a88914; background: #292717; color: #fff2a6; }
+.stage.done { border-color: #675b1d; background: #1b2018; color: #f2d852; }
+.analysis-stats { gap: 10px; margin-top: 13px; }
+.analysis-stat { min-height: 68px; padding: 11px 13px; border-color: #294765; border-radius: 11px; background: #0b1928; }
+.analysis-stat b { font-size: 17px; }
+.analysis-stat span { display: block; margin-top: 4px; line-height: 1.35; }
+.log-box { min-height: 96px; max-height: 180px; margin-top: 12px; padding: 10px 12px; border-color: #294765; background: #081523; font-size: 11px; }
+.log-line { gap: 12px; padding: 3px 0; line-height: 1.45; }
+.log-time { min-width: 57px; }
+.empty { padding: clamp(28px,4vw,44px); }
+:focus-visible { outline: 2px solid #ffd21f; outline-offset: 3px; }
+@media(max-width:1100px) {
+  .topbar { grid-template-columns: minmax(0,1fr) auto; row-gap: 12px; }
+  .main-nav { grid-column: 1 / -1; grid-row: 2; width: 100%; justify-content: center; }
+  .top-right { grid-column: 2; grid-row: 1; }
+  .hero { grid-template-columns: minmax(0,1.1fr) minmax(350px,.9fr); gap: 24px; }
+}
+@media(max-width:760px) {
+  .shell { width: min(calc(100% - 28px),680px); padding-top: 14px; }
+  .topbar { display: flex; flex-wrap: wrap; margin-bottom: 24px; }
+  .main-nav { order: 3; width: 100%; justify-content: space-between; margin: 0; }
+  .top-right { margin-left: auto; }
+  .hero { grid-template-columns: 1fr; }
+  .job-panel { min-height: 0; margin: 16px 0; padding: 20px; }
+  .stages { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; }
+  .stage { align-items: center; flex-direction: row; justify-content: flex-start; }
+  .job-head, .result-header { align-items: flex-start; flex-direction: column; }
+}
+@media(max-width:500px) {
+  .shell { width: calc(100% - 18px); }
+  .create-panel { padding: 14px; }
+  .job-panel { padding: 16px 13px; }
+  .job-title { gap: 8px; font-size: 17px; }
+  .job-title::before { width: 32px; height: 32px; }
+  .job-sub { margin-left: 40px; }
+  .stages { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+  .stage { min-height: 34px; padding: 6px; font-size: 10px; }
+  .analysis-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+/* Violet clip review cards, following the supplied preview and editor reference. */
+.clip-card {
+  grid-template-columns: minmax(210px,23%) minmax(0,1fr); align-items: stretch; gap: 18px; padding: 14px;
+  border-color: #8f27cf; border-radius: 18px;
+  background: radial-gradient(ellipse at 0% 0%,#42106242,transparent 42%),linear-gradient(145deg,#100d20,#080a16 68%);
+  box-shadow: 0 15px 42px #05030d99, inset 0 1px #e6c4ff0a;
+  transition: border-color .18s,box-shadow .18s;
+}
+.clip-card:hover { border-color: #bd45f4; box-shadow: 0 18px 48px #0a031499,0 0 22px #a020e21c,inset 0 1px #e6c4ff12; }
+.preview-wrap { width: 100%; max-height: none; margin: 0; border: 1px solid #a938e8; border-radius: 22px; box-shadow: 0 0 22px #8e24d21c; }
+.preview-wrap video { object-fit: contain; }
+.clip-number { border-color: #d69aff80; background: #160b27e8; color: #f7eaff; font-size: 11px; }
+.clip-main { display: flex; min-width: 0; flex-direction: column; gap: 9px; }
+.clip-meta { align-items: center; margin: 0 0 1px; }
+.clip-meta strong { font-size: 16px; }
+.quality { color: #d7cbe8; font-size: 11px; }
+.upload-hint { margin: 0; color: #c9b0df; font-size: 11px; line-height: 1.4; }
+.clip-explanation { margin: 0; padding: 10px 12px; border: 1px solid #402257; border-left: 4px solid #bb36f2; border-radius: 11px; background: linear-gradient(100deg,#1a0b2b,#0e0c1b 62%); color: #efe5fb; font-size: 12px; line-height: 1.45; }
+.clip-explanation > div:first-child { color: #f7edff; font-weight: 700; }
+.clip-explanation .reason { margin-top: 2px; color: #d1c3e2; }
+.accept-toggle { align-self: flex-start; margin: 1px 0 0; color: #eee6f8; font-size: 13px; }
+.accept-toggle input { accent-color: #b12df0; }
+.timing-row { grid-template-columns: 1fr 1fr auto; gap: 10px; margin: 0; }
+.timing-row label { gap: 5px; color: #c7b5dc; font-size: 10px; font-weight: 650; }
+.timing-row input { min-height: 44px; padding: 10px 12px; border-color: #44335f; border-radius: 12px; background: #080916; color: #f5efff; font-size: 14px; }
+.timing-row input:focus { border-color: #bd43f3; outline: none; box-shadow: 0 0 0 3px #ae27e51f; }
+.clip-card .field { min-height: 46px; border-color: #3c3157; border-radius: 12px; background: #080916; color: #f5efff; font-size: 14px; }
+.clip-card .field:focus { border-color: #bd43f3; box-shadow: 0 0 0 3px #ae27e51f; }
+.editor-field { min-width: 0; gap: 5px; margin: 0; }
+.editor-field label { color: #d2c2e5; font-size: 10px; letter-spacing: .025em; }
+.editor-field textarea { min-height: 76px; line-height: 1.5; }
+.tag-input { min-height: 46px; }
+.hook-head { margin-bottom: 7px; }
+.hook-head label { color: #eee6f8; font-size: 12px; }
+.hook-head .hint { color: #c1afd8; font-size: 11px; }
+.hooks { gap: 10px; }
+.hook-choice { min-height: 50px; align-items: center; gap: 9px; padding: 10px 12px; border-color: #3b3054; border-radius: 13px; background: #080916; }
+.hook-choice.selected { border-color: #c334ff; background: linear-gradient(110deg,#351052,#210a36); box-shadow: inset 0 0 0 1px #c334ff45,0 0 18px #bd27f51a; }
+.hook-choice input[type=radio] { width: 17px; height: 17px; margin: 0; accent-color: #bf36fa; }
+.hook-choice input[type=text] { color: #f3ecfc; font-size: 13px; }
+.clip-actions { align-items: center; margin: 0; padding-top: 9px; border-top: 1px solid #4a2c65; }
+.clip-actions .left { min-width: 0; align-items: center; }
+.clip-actions .btn { min-height: 44px; padding: 10px 14px; border-color: #5f4180; border-radius: 13px; background: #130d22; color: #f0e8fb; font-size: 12px; }
+.clip-actions .btn:hover { border-color: #b549eb; background: #241037; }
+.thumbnail-note { min-width: 0; color: #c8bbd9; font-size: 11px; line-height: 1.4; }
+.clip-card .timing-row .btn { border-color: #bd36f1; background: #210c34; color: #f6e9ff; }
+.clip-card .timing-row .btn:hover { background: #35104e; }
+@media(max-width:1100px) and (min-width:761px) {
+  .clip-card { grid-template-columns: minmax(240px,32%) minmax(0,1fr); gap: 13px; padding: 11px; }
+  .clip-main { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; gap: 7px 11px; }
+  .clip-main > .clip-meta, .clip-main > .upload-hint, .clip-main > .clip-explanation,
+  .clip-main > .accept-toggle, .clip-main > .timing-row, .clip-main > .clip-actions { grid-column: 1 / -1; }
+  .editor-title { grid-column: 1; }
+  .editor-description { grid-column: 2; }
+  .editor-tags, .editor-hooks { grid-column: 1 / -1; }
+  .editor-field { gap: 4px; }
+  .editor-field textarea { min-height: 56px; }
+  .tag-input { min-height: 40px; }
+  .clip-explanation { padding: 8px 10px; font-size: 10px; }
+  .clip-meta { align-items: center; flex-direction: row; }
+  .hooks { gap: 6px; }
+  .hook-choice { gap: 6px; padding: 7px; }
+  .hook-choice input[type=text] { font-size: 10px; }
+  .clip-actions { align-items: center; flex-direction: row; }
+}
+@media(max-width:760px) {
+  .clip-card { grid-template-columns: 1fr; gap: 13px; padding: 10px; }
+  .preview-wrap { width: min(100%,220px); margin: 0 auto; }
+  .clip-main { display: flex; flex-direction: column; gap: 8px; }
+  .clip-meta { align-items: center; flex-direction: row; gap: 8px; }
+  .quality { white-space: normal; text-align: right; }
+  .hooks { grid-template-columns: 1fr; }
+  .clip-actions { align-items: flex-start; flex-direction: column; }
+  .clip-actions .left { width: 100%; flex-wrap: wrap; }
+}
+@media(max-width:500px) {
+  .clip-meta { align-items: center; flex-direction: row; }
+  .timing-row { grid-template-columns: 1fr 1fr; }
+  .timing-row button { grid-column: 1 / -1; }
+  .clip-actions { align-items: stretch; flex-direction: column; }
+  .clip-actions .left, .clip-actions .right { width: 100%; }
+  .clip-actions .left .btn { flex: 1; }
+}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark">R</div><div>RiSoCa Clipper<small>Local creator studio</small></div></div>
+    <nav class="main-nav" aria-label="Main navigation">
+      <button class="nav-item active" type="button" data-nav="create"><span class="nav-icon">▷</span>Create</button>
+      <button class="nav-item" type="button" data-nav="jobs"><span class="nav-icon">▣</span>Jobs</button>
+      <button class="nav-item" type="button" data-nav="library"><span class="nav-icon">▱</span>Library</button>
+      <button class="nav-item" type="button" data-nav="ai"><span class="nav-icon">✦</span>AI</button>
+      <button class="nav-item" type="button" data-nav="settings"><span class="nav-icon">⚙</span>Settings</button>
+    </nav>
+    <div class="top-right"><span class="pill"><i id="ollamaDot" class="dot"></i><span id="ollamaText">Checking local AI…</span></span><a class="top-link" href="https://support.google.com/youtube/answer/57407" target="_blank" rel="noreferrer">Upload guide ↗</a></div>
+  </header>
+  <section id="createPage" class="page-view">
+  <section class="hero"><div><div class="eyebrow">From long video to ready-to-review shorts</div><h1>Make the moment<br><span>impossible to miss.</span></h1><p>Paste a public YouTube link. Review your clips and polish the upload details before publishing.</p></div><div class="feature-rail" aria-label="Clipper features"><div class="feature-card"><span class="feature-icon">⌘</span><strong>AI Highlights</strong><span>Find the best moments</span></div><div class="feature-card"><span class="feature-icon">▱</span><strong>Smart Clips</strong><span>Cuts, formats &amp; captions</span></div><div class="feature-card"><span class="feature-icon">ϟ</span><strong>Ready to Publish</strong><span>Shorts, Reels &amp; more</span></div></div></section>
+  <form id="createForm" class="panel create-panel">
+    <div class="url-row"><div class="url-wrap"><span class="url-icon" aria-hidden="true">↗</span><input id="url" name="url" class="field url-field" type="url" placeholder="Paste a YouTube video link" required autocomplete="url"><button id="clearUrl" class="clear-url" type="button" aria-label="Clear video link">×</button></div><button id="createButton" class="primary" type="submit">▷ &nbsp;Create clips</button></div>
+    <div class="control-row">
+      <div class="control"><label for="numClips">CLIPS TO FIND</label><select id="numClips"><option value="3" selected>3 clips</option><option value="4">4 clips</option><option value="5">5 clips</option><option value="6">6 clips</option><option value="7">7 clips</option><option value="8">8 clips</option><option value="9">9 clips</option><option value="10">10 clips</option><option value="11">11 clips</option><option value="12">12 clips</option><option value="13">13 clips</option><option value="14">14 clips</option><option value="15">15 clips</option></select></div>
+      <div class="control"><label for="aspect">VIDEO SHAPE</label><select id="aspect"><option value="9:16" selected>Portrait · 9:16</option><option value="1:1">Square · 1:1</option></select></div>
+      <div class="control"><label for="quality">SOURCE QUALITY</label><select id="quality"><option value="1080" selected>Best available · up to 1080p</option><option value="720">720p · smaller download</option><option value="480">480p · fastest</option></select></div>
+      <div class="control"><label for="provider">AI PROVIDER</label><select id="provider"><option value="ollama">Ollama · local</option><option value="gemini">Gemini API</option><option value="openai">OpenAI API</option></select></div>
+      <div class="control"><label for="model">AI MODEL</label><select id="model"><option value="qwen2.5:3b" selected>qwen2.5:3b</option><option value="qwen2.5:7b">qwen2.5:7b</option></select></div>
+      <div class="control"><label for="analysisDepth">ANALYSIS DEPTH</label><select id="analysisDepth"><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="deep" selected>Deep · more research</option></select></div>
+    </div>
+  </form>
+  <section id="jobPanel" class="panel job-panel" aria-live="polite">
+    <div class="job-head"><div><h2 id="jobTitle" class="job-title">Preparing your clips</h2><div id="jobSub" class="job-sub">Getting the local pipeline ready…</div></div><div id="jobActions" class="job-actions"></div></div>
+    <div class="progress-meta"><span id="stageLabel">Queued</span><span id="elapsed">0:00</span></div><div id="progressTrack" class="progress-track" role="progressbar" aria-label="Video processing progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressFill" class="progress-fill"></div></div>
+    <div id="stages" class="stages"></div><div id="analysisStats" class="analysis-stats"></div><div id="logBox" class="log-box"></div><div id="errorBox" class="error-box hidden"></div>
+  </section>
+  <div id="emptyState" class="panel empty"><strong>Your clip workspace is ready</strong>Your video and live processing progress will appear here.</div>
+  </section>
+  <section id="jobsPage" class="page-view hidden">
+    <div class="page-intro"><div class="eyebrow">Your work, saved</div><h1>Jobs</h1><p>Finished clippings, ready to reopen or run again.</p></div>
+    <section id="historySection" class="panel history-panel">
+      <div class="history-head"><div><h2>Finished jobs</h2><p>Your completed clips stay here when you close or restart the dashboard.</p></div><button id="newClipFromHistory" class="primary" type="button">＋ New clipping</button></div>
+      <div id="historyList" class="history-list"><div class="history-empty">Loading saved jobs…</div></div>
+    </section>
+  </section>
+  <section id="libraryPage" class="page-view hidden">
+    <div class="page-intro"><div class="eyebrow">Review and polish</div><h1>Library</h1><p>Preview clips, edit upload details, and choose the moments you want to keep.</p></div>
+    <div id="libraryEmpty" class="panel empty"><strong>No clips selected</strong>Open <b>Jobs</b>, then choose <b>View clips</b> on a finished job.</div>
+    <section id="resultsSection" class="hidden"><div class="result-header"><div><h2>Your clips</h2><p>Every new clip is at least 1 minute. Edit titles, timing, hashtags, and thumbnail text before saving.</p></div><div id="resultTools" class="result-tools"></div></div><div id="clips" class="clips"></div><h3 id="alternativeHeading" class="hidden">Other researched moments</h3><div id="alternatives" class="alternatives"></div><p class="upload-warning">AI suggestions are grounded in the transcript and available local frame evidence. Review claims and titles before publishing.</p></section>
+  </section>
+  <section id="aiPage" class="page-view hidden">
+  <section id="aiPanel" class="panel ai-panel" aria-live="polite">
+    <div class="ai-panel-head"><div><div class="eyebrow">Local models and storage</div><h2>AI management</h2><p>Check model readiness, local storage, and defaults for new jobs.</p></div><div class="ai-health"><i id="aiHealthDot" class="dot"></i><span id="aiHealthText">Checking Ollama…</span></div></div>
+    <div class="ai-stats">
+      <div class="ai-stat"><strong id="aiVersion">—</strong><span>Ollama version</span></div>
+      <div class="ai-stat"><strong id="aiStorageSize">—</strong><span>AI folder size</span></div>
+      <div class="ai-stat"><strong id="aiModelSize">—</strong><span>Ollama models</span></div>
+      <div class="ai-stat"><strong id="aiCacheSize">—</strong><span>AI caches</span></div>
+    </div>
+    <div class="ai-path" id="aiRootPath"></div>
+    <div class="ai-management">
+      <div class="ai-box"><h3>Model defaults</h3>
+        <div class="control"><label for="aiTextModel">TEXT HIGHLIGHT MODEL</label><select id="aiTextModel" class="field"></select></div>
+        <div class="control"><label for="aiVisionModel">VISION MODEL</label><select id="aiVisionModel" class="field"></select></div>
+        <button id="saveAiSettings" class="primary" type="button">Save defaults</button>
+        <div class="tiny-note" id="aiLoadedModels">Loaded models: checking…</div>
+      </div>
+      <div class="ai-box"><div class="job-head"><h3>Installed Ollama models</h3><button id="refreshAi" class="btn" type="button">Refresh inventory</button></div>
+        <div id="aiInventory" class="ai-inventory"></div>
+        <div class="tiny-note">Model choice affects highlight or vision analysis, not output resolution.</div>
+      </div>
+    </div>
+    <div class="ai-box" style="margin-top:10px"><div class="job-head"><h3>AI storage and tools</h3><div><button class="btn" type="button" data-ai-open="root">Open AI folder</button><button class="btn" type="button" data-ai-open="models">Open model folder</button><button id="clearAiCache" class="btn danger" type="button">Clear safe caches</button></div></div>
+      <div class="ai-path" id="aiModelsPath"></div><div class="tiny-note" id="aiCachePaths"></div>
+    </div>
+    <details class="ai-logs"><summary>View Clipper AI logs</summary><pre id="aiLogContent">No log entries yet.</pre></details>
+  </section>
+  </section>
+  <section id="settingsPage" class="page-view hidden">
+    <div class="page-intro"><div class="eyebrow">Set up your output</div><h1>Settings</h1><p>Choose where clips are saved, how they are framed, and how captions look.</p></div>
+    <section class="panel settings-panel">
+      <div class="advanced-grid">
+        <div class="control"><label for="outputDir">SAVE CLIPS TO</label><input id="outputDir" form="createForm" class="field" type="text" value="D:\Youtube Clips" spellcheck="false"><span id="outputPathStatus" class="output-path-status">Checking output folder…</span></div>
+        <div class="control"><label for="framing">VIDEO FRAMING</label><select id="framing" form="createForm" class="field"><option value="auto">Automatic subject tracking</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></div>
+        <div class="control"><label for="captionPosition">CAPTION PLACEMENT</label><select id="captionPosition" form="createForm" class="field"><option value="bottom">Bottom Center</option><option value="center">Center</option></select></div>
+        <div class="control"><label for="captionFamily">FONT FAMILY</label><select id="captionFamily" form="createForm" class="field"><option>Arial</option></select></div>
+        <div class="control"><label for="captionStyle">FONT STYLE</label><select id="captionStyle" form="createForm" class="field"><option value="bold">Bold</option><option value="regular">Regular</option><option value="italic">Italic</option><option value="bold_italic">Bold Italic</option></select></div>
+        <div class="control"><label for="captionSize">CAPTION SIZE · 1080P REFERENCE</label><input id="captionSize" form="createForm" type="range" min="28" max="84" step="2" value="52"><span class="range-value"><span id="captionSizeValue">52</span> px</span></div>
+        <div class="control"><label for="captionOutline">TEXT OUTLINE</label><input id="captionOutline" form="createForm" type="range" min="1" max="8" step="1" value="3"><span class="range-value"><span id="captionOutlineValue">3</span> px</span></div>
+        <div class="control"><label for="captionShadow">TEXT SHADOW</label><input id="captionShadow" form="createForm" type="range" min="0" max="6" step="1" value="1"><span class="range-value"><span id="captionShadowValue">1</span> px</span></div>
+        <div class="control"><label for="captionColor">SPOKEN WORD COLOR</label><select id="captionColor" form="createForm" class="field"><option value="yellow">Yellow</option><option value="red">Red</option></select></div>
+        <label class="small-toggle"><input id="captions" form="createForm" type="checkbox" checked> Burn captions into clips</label>
+      </div>
+      <div class="render-settings-preview"><div class="preview-phone"><div class="preview-subject"></div><div id="captionPreview" class="preview-caption">The action changes everything.</div></div><div class="render-preview-copy"><strong>Caption preview</strong><span>Caption styling is previewed here; the Library plays the actual exported video. Existing clips stay unchanged. Save settings to keep these defaults for future sessions.</span></div></div>
+      <div class="render-settings-actions"><button id="saveRenderSettings" class="primary" type="button">Save settings</button><button id="openOutputFolder" class="btn" type="button">Open output folder</button></div>
+      <div class="tiny-note">Fonts are limited to typefaces installed on this computer. Automatic framing uses Qwen3-VL subject boxes when available, then face/person/motion tracking, with a stable wide crop as fallback.</div>
+      <div class="settings-note"><strong>Clip length</strong><span>One minute is the minimum, not a fixed duration. Longer highlights keep their complete natural sequence.</span></div>
+    </section>
+  </section>
+</main>
+<div id="toast" class="toast" role="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+let currentJob=null,pollTimer=null,renderedJobId=null,toastTimer=null,providerInfo=null;
+const stages=[['queued','Queued'],['downloading','Download'],['transcribing','Transcript'],['analyzing_video','Video scan'],['finding_highlights','Highlights'],['rendering','Render'],['complete','Ready']];
+async function request(url,options={}){const response=await fetch(url,options);let data={};try{data=await response.json()}catch{}if(!response.ok)throw new Error(data.error||`Request failed (${response.status})`);return data}
+function notify(message){const box=$('toast');box.textContent=message;box.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.classList.remove('show'),2800)}
+function updateAiChoice(){const provider=$('provider').value,info=providerInfo?.[provider]||{},select=$('model'),choices=info.models||[];const preferred=provider==='ollama'?(info.configured_model||'qwen2.5:3b'):provider==='gemini'?'gemini-3.5-flash-lite':info.configured_model;select.replaceChildren();for(const name of choices){const option=document.createElement('option');option.value=name;option.textContent=name;select.append(option)}if(choices.includes(preferred))select.value=preferred;const ready=provider==='ollama'?Boolean(info.reachable&&choices.length):Boolean(info.configured);$('ollamaDot').className='dot '+(ready?'good':'bad');let label=ready?(provider==='ollama'?`Ollama ready · ${select.value}`:`${provider==='gemini'?'Gemini':'OpenAI'} key present · ${select.value}`):(info.message||'Provider not configured');if(provider==='ollama'&&info.vision_configured)label+=info.vision_available?' · local vision ready':' · vision unavailable';$('ollamaText').textContent=label}
+function setAiProviders(data){providerInfo=data||{};$('provider').value=providerInfo.default||'ollama';updateAiChoice()}
+function fillSelect(select,items,selected,emptyLabel){select.replaceChildren();if(emptyLabel){const option=document.createElement('option');option.value='';option.textContent=emptyLabel;select.append(option)}for(const item of items){const option=document.createElement('option');option.value=item;option.textContent=item;select.append(option)}if(items.includes(selected))select.value=selected;else if(emptyLabel)select.value=''}
+async function refreshAiPanel(showToast=false){try{const ai=await request('/api/ai'),ollama=ai.ollama||{};providerInfo=providerInfo||{};providerInfo.ollama=ollama;updateAiChoice();$('aiHealthDot').className='dot '+(ollama.reachable?'good':'bad');$('aiHealthText').textContent=ollama.reachable?`Ollama ready · ${ollama.server_url}`:ollama.message;$('aiVersion').textContent=ollama.version||'Not available';$('aiStorageSize').textContent=ai.ai_storage_display||'—';$('aiModelSize').textContent=ai.model_storage_display||'—';$('aiCacheSize').textContent=ai.cache_usage_display||'—';$('aiRootPath').textContent=`AI folder · ${ai.ai_root}`;$('aiModelsPath').textContent=`Models · ${ollama.models_directory}`;const cache=ai.cache||{};$('aiCachePaths').textContent=Object.entries(cache).map(([name,item])=>`${name}: ${item.path} (${formatBytes(item.bytes)})`).join('  ·  ');const textModels=ollama.models||[],visionModels=(ollama.model_inventory||[]).map(item=>item.name).filter(name=>name.includes('-vl')||name.includes(':vl')||name.toLowerCase().includes('vision'));fillSelect($('aiTextModel'),textModels,ai.selected_text_model,textModels.length?'':'No text model available');fillSelect($('aiVisionModel'),visionModels,ai.selected_vision_model,'None');$('aiLoadedModels').textContent=`Loaded now: ${(ollama.loaded_models||[]).map(item=>item.name).join(', ')||'none'}`;const inventory=$('aiInventory');inventory.replaceChildren();for(const model of ollama.model_inventory||[]){const row=make('div','ai-model-row'),left=make('span','',model.name),right=make('small','',model.size_display||formatBytes(model.size||0));if(model.name===ai.selected_text_model||model.name===ai.selected_vision_model){right.classList.add('selected');right.textContent+=` · selected`}if((ollama.loaded_models||[]).some(item=>item.name===model.name))right.textContent+=' · loaded';row.append(left,right);inventory.append(row)}if(!inventory.children.length)inventory.append(make('div','tiny-note',ollama.message||'No models found.'));if($('aiLogContent')){const logs=await request('/api/ai/logs');$('aiLogContent').textContent=(logs.lines||[]).join('\n')||'No log entries yet.'}if(showToast)notify('AI inventory refreshed')}catch(e){$('aiHealthDot').className='dot bad';$('aiHealthText').textContent='Could not load AI details';if(showToast)notify(e.message)}}
+function formatBytes(value){let n=Math.max(0,Number(value)||0),units=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<units.length-1){n/=1024;i++}return `${n.toFixed(i?'1':'0')} ${units[i]}`}
+function updateCaptionPreview(){const preview=$('captionPreview'),position=$('captionPosition').value,size=Number($('captionSize').value),family=$('captionFamily').value,style=$('captionStyle').value,outline=Number($('captionOutline').value),shadow=Number($('captionShadow').value);preview.classList.toggle('center',position==='center');preview.style.fontFamily=`'${family}', sans-serif`;preview.style.fontSize=`${Math.max(8,size*.25)}px`;preview.style.fontWeight=style.includes('bold')?'700':'400';preview.style.fontStyle=style.includes('italic')?'italic':'normal';preview.style.webkitTextStroke=`${Math.max(.3,outline*.18)}px #050505`;preview.style.textShadow=`1px ${Math.max(1,shadow)}px ${Math.max(2,shadow*2)}px #000, -1px -1px 2px #000`;$('captionSizeValue').textContent=size;$('captionOutlineValue').textContent=outline;$('captionShadowValue').textContent=shadow}
+async function loadRenderSettings(){const data=await request('/api/settings'),s=data.settings||{};$('outputDir').value=data.output_dir||s.output_dir||'D:\\Youtube Clips';$('outputPathStatus').textContent=data.output_available?`Ready · ${data.output_dir}`:(data.output_message||'Output folder unavailable. Choose another folder and save.');const fonts=data.available_fonts||['Arial'];fillSelect($('captionFamily'),fonts,s.caption_font_family||'Arial','No compatible fonts found');$('framing').value=s.framing||'auto';$('captionPosition').value=s.caption_position||'bottom';$('captionColor').value=s.caption_highlight_color||'yellow';$('captionStyle').value=s.caption_font_style||'bold';$('captionSize').value=s.caption_font_size||52;$('captionOutline').value=s.caption_outline||3;$('captionShadow').value=s.caption_shadow??1;$('captions').checked=s.captions!==false;updateCaptionPreview()}
+function collectRenderSettings(){return {output_dir:$('outputDir').value.trim(),framing:$('framing').value,caption_position:$('captionPosition').value,caption_highlight_color:$('captionColor').value,caption_font_size:Number($('captionSize').value),caption_font_family:$('captionFamily').value,caption_font_style:$('captionStyle').value,caption_outline:Number($('captionOutline').value),caption_shadow:Number($('captionShadow').value),captions:$('captions').checked}}
+function elapsedText(seconds){const n=Math.max(0,Math.floor(seconds||0));return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`}
+function timeText(seconds){const n=Math.max(0,Number(seconds)||0),minutes=Math.floor(n/60),rest=(n-minutes*60).toFixed(1).padStart(4,'0');return `${minutes}:${rest}`}
+function parseTime(value){const parts=String(value).trim().split(':');if(parts.length===1)return Number(parts[0]);if(parts.length===2)return Number(parts[0])*60+Number(parts[1]);if(parts.length===3)return Number(parts[0])*3600+Number(parts[1])*60+Number(parts[2]);return NaN}
+function progressPosition(job){if(Number.isFinite(Number(job.overall_progress)))return Math.max(0,Math.min(100,Number(job.overall_progress)));const ranges={queued:[0,0],downloading:[0,15],transcribing:[15,35],analyzing_video:[35,55],finding_highlights:[55,80],rendering:[80,99],complete:[100,100]};const [start,end]=ranges[job.stage]||[0,0];return start+(end-start)*(Number(job.progress)||0)/100}
+function make(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node}
+function addAction(parent,label,action,kind='btn'){const b=make('button',kind,label);b.type='button';b.addEventListener('click',action);parent.append(b);return b}
+function paintAnalysis(job){const stats=$('analysisStats');stats.replaceChildren();const a=job.analysis||{},s=job.analysis_summary||{};const duration=Number(a.source_duration??s.source_duration??0),values=[['Source length',duration>0?elapsedText(duration):'—'],['Scenes sampled',a.scenes_analyzed??s.scenes_analyzed??0],['Candidates found',a.candidates_discovered??s.candidates_discovered??0],['Verified',a.candidates_verified??s.candidates_verified??0],['Rejected',a.candidates_rejected??s.candidates_rejected??0]];for(const [label,value] of values){const box=make('div','analysis-stat');box.append(make('b','',String(value)),make('span','',label));stats.append(box)}}
+function paintJob(job){if(!job)return;currentJob=job;$('jobPanel').style.display='block';$('emptyState').classList.add('hidden');$('jobTitle').textContent=job.status==='complete'?'Clips are ready':job.status==='failed'?'This job needs attention':job.status==='cancelled'?'Job stopped':'Making your clips';$('jobSub').textContent=job.message||job.stage;$('stageLabel').textContent=job.stage==='cancel_requested'?'Stopping…':job.stage==='analyzing_video'?'Analyzing video':job.stage==='finding_highlights'?'Finding highlights':job.stage[0].toUpperCase()+job.stage.slice(1);$('elapsed').textContent=elapsedText(job.elapsed);const activeStatuses=['queued','downloading','transcribing','analyzing_video','finding_highlights','rendering','cancel_requested'];const busy=activeStatuses.includes(job.status),overall=progressPosition(job),fill=$('progressFill'),track=$('progressTrack');fill.style.width=`${overall}%`;track.setAttribute('aria-valuenow',String(Math.round(overall)));track.style.setProperty('--progress-edge',`${overall}%`);track.classList.toggle('active',busy);
+ const active=job.stage==='cancel_requested'?job.status:job.stage,stageContainer=$('stages'),current=stages.findIndex(x=>x[0]===active);stageContainer.replaceChildren();for(const [idx,[key,label]] of stages.entries()){const node=make('div','stage');if(job.status==='complete'||idx<current)node.classList.add('done');if(key===active&&job.status!=='complete')node.classList.add('active');node.append(make('b','',job.status==='complete'||idx<current?'✓':String(idx+1)),document.createTextNode(label));stageContainer.append(node)}
+ const log=$('logBox');log.replaceChildren();(job.logs||[]).filter((item,index,items)=>index===0||item.message!==items[index-1].message).slice(-6).forEach(item=>{const row=make('div','log-line'),t=new Date((item.time||Date.now()/1000)*1000);row.append(make('span','log-time',t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})),make('span','',item.message||''));log.append(row)});paintAnalysis(job);
+ const actions=$('jobActions');actions.replaceChildren();if(busy)addAction(actions,'Stop job',()=>postAction(job.id,'cancel'),'btn danger');else if(job.status==='failed'||job.status==='cancelled'){if(job.status==='failed'&&['gemini','openai'].includes(job.options?.provider))addAction(actions,'Continue with local Ollama',()=>postAction(job.id,'continue-local'));addAction(actions,'Try again',()=>postAction(job.id,'retry'))}else if(job.status==='complete'){addAction(actions,'View clips',()=>navigateTo('library'),'primary');addAction(actions,'＋ New clipping',()=>startAnotherClip(),'btn')}if(job.output_folder)addAction(actions,'Open output folder',()=>postAction(job.id,'open-folder'));
+ const visibleError=job.metadata_error||job.error||job.history_error;if(visibleError){$('errorBox').textContent=visibleError;$('errorBox').classList.remove('hidden')}else $('errorBox').classList.add('hidden');$('createButton').disabled=busy;
+ if(job.status==='complete'&&renderedJobId!==job.id){renderClips(job);renderedJobId=job.id}if(job.status==='complete'&&job.clips?.length){$('resultsSection').classList.remove('hidden');$('emptyState').classList.add('hidden')}else if(job.status==='failed'||job.status==='cancelled')$('emptyState').classList.add('hidden')}
+async function refreshHistory(){const root=$('historyList');try{const data=await request('/api/history');root.replaceChildren();const jobs=data.jobs||[];if(!jobs.length){root.append(make('div','history-empty','No finished jobs yet. Completed clips will be saved here automatically.'));return}for(const item of jobs){const card=make('article','panel history-card'),info=make('div','history-info'),actions=make('div','history-actions');info.append(make('strong','',item.title||'Finished clipping'));const date=item.finished_at?new Date(item.finished_at*1000).toLocaleString():'';info.append(make('span','',`${item.clip_count||0} clips · ${date}`));addAction(actions,'View clips',()=>openHistoryJob(item.id));addAction(actions,'Clip this video again',()=>startAnotherClip(item.source_url||''));addAction(actions,'Open folder',()=>postAction(item.id,'open-folder'));card.append(info,actions);root.append(card)}}catch(e){root.replaceChildren(make('div','history-empty',`Could not load finished jobs: ${e.message}`))}}
+function navigateTo(name){const pages={create:'createPage',jobs:'jobsPage',library:'libraryPage',ai:'aiPage',settings:'settingsPage'},target=pages[name];if(!target)return;document.querySelectorAll('.page-view').forEach(page=>page.classList.toggle('hidden',page.id!==target));document.querySelectorAll('[data-nav]').forEach(item=>item.classList.toggle('active',item.dataset.nav===name));if(name==='jobs'){$('historySection').classList.remove('hidden');refreshHistory()}if(name==='ai')refreshAiPanel();if(name==='library'){const hasClips=Boolean(currentJob&&currentJob.status==='complete'&&currentJob.clips?.length);$('libraryEmpty').classList.toggle('hidden',hasClips);$('resultsSection').classList.toggle('hidden',!hasClips);if(!hasClips)notify('Choose View clips from a finished job to open it here.')}window.scrollTo({top:0,behavior:'smooth'})}
+async function openHistoryJob(id){try{const job=await request(`/api/jobs/${id}`);renderedJobId=null;paintJob(job);navigateTo('library')}catch(e){notify(e.message)}}
+function startAnotherClip(sourceUrl=''){if(pollTimer){notify('Wait for the current clipping to finish first.');return}navigateTo('create');$('url').value=sourceUrl;setTimeout(()=>$('url').focus(),250)}
+async function postAction(id,action){try{const data=await request(`/api/jobs/${id}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(data.job){renderedJobId=null;paintJob(data.job);if(data.job.status!=='complete')beginPolling(data.job.id)}else notify(action==='cancel'?'Stopping the job…':action==='open-folder'?'Opening the output folder…':'Request sent')}catch(e){notify(e.message)}}
+function beginPolling(id){clearInterval(pollTimer);const poll=async()=>{try{const job=await request(`/api/jobs/${id}`);paintJob(job);if(['complete','failed','cancelled'].includes(job.status)){clearInterval(pollTimer);pollTimer=null;if(job.status==='complete')refreshHistory()}}catch(e){$('jobSub').textContent=e.message;clearInterval(pollTimer)}};poll();pollTimer=setInterval(poll,1200)}
+function editorField(label,value,kind='input'){const wrap=make('div','editor-field');wrap.append(make('label','',label));const el=kind==='textarea'?make('textarea','field'):make('input','field');if(kind!=='textarea')el.type='text';el.value=value||'';wrap.append(el);return {wrap,el}}
+async function editTiming(jobId,index,start,end,button){const startSeconds=parseTime(start),endSeconds=parseTime(end);if(!Number.isFinite(startSeconds)||!Number.isFinite(endSeconds)){notify('Enter times as minutes:seconds, such as 01:23.5');return}if(endSeconds-startSeconds<60){notify('Clips must be at least 1:00. Longer clips are allowed.');return}button.disabled=true;button.textContent='Rendering…';try{const data=await request(`/api/jobs/${jobId}/edit-clip`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index,start:startSeconds,end:endSeconds})});renderedJobId=null;paintJob(data.job);notify('Updated clip saved as a new version')}catch(e){notify(e.message)}finally{button.disabled=false;button.textContent='Apply timing'}}
+async function renderCandidate(jobId,index,button){button.disabled=true;button.textContent='Rendering…';try{const data=await request(`/api/jobs/${jobId}/render-candidate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidate_index:index})});renderedJobId=null;paintJob(data.job);notify('Alternative added to your clips for review')}catch(e){notify(e.message)}finally{button.disabled=false;button.textContent='Render for review'}}
+function renderClips(job){const list=$('clips');list.replaceChildren();$('resultsSection').classList.remove('hidden');$('libraryEmpty').classList.add('hidden');$('resultTools').replaceChildren();if(job.upload_package_url){const a=make('a','btn','↓ Download upload details');a.href=job.upload_package_url;a.download='upload_metadata.json';$('resultTools').append(a)}addAction($('resultTools'),'Open output folder',()=>postAction(job.id,'open-folder'));
+ for(let index=0;index<job.clips.length;index++){const clip=job.clips[index],upload=clip.upload||{},card=make('article','panel clip-card');if(!clip.accepted)card.classList.add('rejected');const preview=make('div','preview-wrap'),video=make('video');video.controls=true;video.preload='metadata';video.playsInline=true;video.src=clip.url;preview.append(video,make('span','clip-number',`CLIP ${String(index+1).padStart(2,'0')}`));card.append(preview);const main=make('div','clip-main'),meta=make('div','clip-meta');meta.append(make('strong','',`Clip ${index+1} · ${elapsedText(clip.duration)}`));const quality=make('span','quality',`${clip.width||'?'} × ${clip.height||'?'} · ${clip.video_codec||'video'}${clip.fps?` · ${Number(clip.fps).toFixed(1)} fps`:''}`);quality.title=`Video: ${clip.video_codec||'unknown'} · Audio: ${clip.audio_codec||'unknown'}`;meta.append(quality);main.append(meta);
+ const badge=make('div','upload-hint',`${String(clip.category||'Other').replaceAll('_',' ')} · Highlight score ${clip.score??0}/100 · Confidence ${Math.round((clip.confidence||0)*100)}%`);main.append(badge);const frameInfo=clip.framing_info||{},frameNote=make('div','upload-hint',frameInfo.warning?`Framing note: ${frameInfo.warning}`:`Framing: ${frameInfo.method||'stable fallback'}`);main.append(frameNote);if(clip.duration_expanded&&clip.duration_note)main.append(make('div','upload-hint',clip.duration_note));const why=make('div','clip-explanation');why.append(make('div','',clip.description||clip.main_event||'Transcript-grounded moment'));why.append(make('div','reason',clip.reason_selected||clip.viewer_engagement||''));main.append(why);
+ const accepted=make('label','accept-toggle'),check=make('input');check.type='checkbox';check.checked=clip.accepted!==false;check.addEventListener('change',()=>{card.classList.toggle('rejected',!check.checked)});accepted.append(check,document.createTextNode('Include this clip in my upload set'));main.append(accepted);
+ const timing=make('div','timing-row');const startLabel=make('label','','START · MM:SS'),startInput=make('input');startInput.value=timeText(clip.start);const endLabel=make('label','','END · MM:SS'),endInput=make('input');endInput.value=timeText(clip.end);startLabel.append(startInput);endLabel.append(endInput);timing.append(startLabel,endLabel);const apply=make('button','btn','Apply timing');apply.type='button';apply.addEventListener('click',()=>editTiming(job.id,clip.source_index,startInput.value,endInput.value,apply));timing.append(apply);main.append(timing);
+ const title=editorField('UPLOAD TITLE · 100 CHARACTERS MAX',upload.title||clip.title);title.el.maxLength=100;title.wrap.classList.add('editor-title');main.append(title.wrap);const desc=editorField('DESCRIPTION',upload.description||'', 'textarea');desc.el.maxLength=5000;desc.wrap.classList.add('editor-description');main.append(desc.wrap);const tags=editorField('HASHTAGS · SEPARATE WITH SPACES',Array.isArray(upload.hashtags)?upload.hashtags.join(' '):'');tags.el.classList.add('tag-input');tags.wrap.classList.add('editor-tags');main.append(tags.wrap);
+ const hookWrap=make('div','editor-field editor-hooks'),hh=make('div','hook-head');hh.append(make('label','', 'THUMBNAIL TEXT IDEAS'),make('span','hint','Choose one · edit all three'));hookWrap.append(hh);const hookGrid=make('div','hooks'),hookInputs=[],hooks=Array.isArray(upload.thumbnail_hooks)?upload.thumbnail_hooks:[];for(let h=0;h<3;h++){const label=make('label','hook-choice'),radio=make('input');radio.type='radio';radio.name=`hook-${index}`;radio.checked=(upload.selected_thumbnail_hook||0)===h;const input=make('input');input.type='text';input.maxLength=60;input.value=hooks[h]||'';input.setAttribute('aria-label',`Thumbnail hook idea ${h+1}`);radio.addEventListener('change',()=>{hookGrid.querySelectorAll('.hook-choice').forEach(n=>n.classList.remove('selected'));label.classList.add('selected')});label.classList.toggle('selected',radio.checked);label.append(radio,input);hookGrid.append(label);hookInputs.push({radio,input})}hookWrap.append(hookGrid);main.append(hookWrap);
+ const actions=make('div','clip-actions'),left=make('div','left'),right=make('div','right'),download=make('a','btn','↓ MP4 video');download.href=clip.url;download.download=`clip-${String(index+1).padStart(2,'0')}.mp4`;left.append(download);if(clip.srt_url){const a=make('a','btn','SRT captions');a.href=clip.srt_url;a.download='';left.append(a)}if(clip.ass_url){const a=make('a','btn','Styled captions');a.href=clip.ass_url;a.download='';left.append(a)}left.append(make('span','thumbnail-note','Thumbnail text is an editable overlay idea; it does not create a thumbnail image.'));const copy=make('button','btn','Copy details');copy.type='button';copy.addEventListener('click',async()=>{const selected=hookInputs.findIndex(h=>h.radio.checked),payload=`${title.el.value}\n\n${desc.el.value}\n\n${tags.el.value}\n\nThumbnail text: ${hookInputs[selected]?.input.value||''}`;try{await navigator.clipboard.writeText(payload);notify('Upload details copied')}catch{notify('Copy is unavailable in this browser')}});right.append(copy);actions.append(left,right);main.append(actions);card.append(main);card._metadata={title:title.el,description:desc.el,hashtags:tags.el,hooks:hookInputs,accepted:check};list.append(card)}
+ const save=make('button','primary','Save upload details');save.type='button';save.addEventListener('click',()=>saveMetadata(job.id,list,save));$('resultTools').append(save);paintAlternatives(job)}
+function paintAlternatives(job){const root=$('alternatives'),heading=$('alternativeHeading');root.replaceChildren();const clips=job.clips||[],items=(job.candidates||[]).filter(candidate=>!clips.some(clip=>Math.min(clip.end,candidate.end_time)-Math.max(clip.start,candidate.start_time)>=Math.min(clip.end-clip.start,candidate.end_time-candidate.start_time)*.5));heading.classList.toggle('hidden',items.length===0);for(const item of items.slice(0,12)){const card=make('div','panel candidate-card'),info=make('div');info.append(make('h3','',`${item.title||'Alternative moment'} · ${timeText(item.start_time)}–${timeText(item.end_time)}`));info.append(make('p','',`${String(item.category||'other').replaceAll('_',' ')} · ${item.description||item.reason_selected||''}`));card.append(info,make('span','candidate-score',`${item.score||0}/100`));const button=addAction(card,'Render for review',()=>renderCandidate(job.id,item.candidate_index,button));button.classList.add('btn');root.append(card)}}
+async function saveMetadata(jobId,list,button){const clips=[...list.children].map((card,index)=>({index,title:card._metadata.title.value,description:card._metadata.description.value,hashtags:card._metadata.hashtags.value.split(/[\s,]+/).filter(Boolean),thumbnail_hooks:card._metadata.hooks.map(h=>h.input.value),selected_thumbnail_hook:Math.max(0,card._metadata.hooks.findIndex(h=>h.radio.checked)),accepted:card._metadata.accepted.checked}));button.disabled=true;button.textContent='Saving…';try{await request(`/api/jobs/${jobId}/upload-metadata`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clips})});notify('Clip choices and upload details saved');button.textContent='Saved ✓';setTimeout(()=>{button.textContent='Save upload details';button.disabled=false},1800)}catch(e){notify(e.message);button.textContent='Save upload details';button.disabled=false}}
+$('provider').addEventListener('change',updateAiChoice);$('clearUrl').addEventListener('click',()=>{$('url').value='';$('url').focus()});
+document.querySelectorAll('[data-nav]').forEach(button=>button.addEventListener('click',()=>navigateTo(button.dataset.nav)));
+ $('newClipFromHistory').addEventListener('click',()=>startAnotherClip());
+$('refreshAi').addEventListener('click',()=>refreshAiPanel(true));
+$('saveAiSettings').addEventListener('click',async()=>{const button=$('saveAiSettings');button.disabled=true;try{await request('/api/ai/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text_model:$('aiTextModel').value,vision_model:$('aiVisionModel').value})});notify('AI defaults saved for new jobs');await refreshAiPanel()}catch(e){notify(e.message)}finally{button.disabled=false}});
+document.querySelectorAll('[data-ai-open]').forEach(button=>button.addEventListener('click',async()=>{try{await request('/api/ai/open-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({section:button.dataset.aiOpen})})}catch(e){notify(e.message)}}));
+$('clearAiCache').addEventListener('click',async()=>{if(!confirm('Clear Clipper temporary work and regenerable analysis caches? This does not remove model weights, but older jobs may need their source video and transcript processed again.'))return;const button=$('clearAiCache');button.disabled=true;try{const result=await request('/api/ai/clear-cache',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});notify(`Cleared ${result.cleared_display} of safe caches`);await refreshAiPanel()}catch(e){notify(e.message)}finally{button.disabled=false}});
+$('createForm').addEventListener('submit',async event=>{event.preventDefault();if(pollTimer){notify('A job is already running.');return}const body={url:$('url').value.trim(),num_clips:Number($('numClips').value),aspect_ratio:$('aspect').value,quality:$('quality').value,provider:$('provider').value,model:$('model').value,analysis_depth:$('analysisDepth').value,...collectRenderSettings()};$('createButton').disabled=true;$('createButton').textContent='Starting…';$('historySection').classList.add('hidden');$('resultsSection').classList.add('hidden');$('clips').replaceChildren();try{const data=await request('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});renderedJobId=null;paintJob(data.job);beginPolling(data.job.id)}catch(e){notify(e.message);$('createButton').disabled=false}finally{$('createButton').textContent='✦  Create clips'}});
+document.querySelectorAll('#captionPosition,#captionFamily,#captionStyle,#captionSize,#captionOutline,#captionShadow').forEach(control=>control.addEventListener('input',updateCaptionPreview));
+$('saveRenderSettings').addEventListener('click',async()=>{const button=$('saveRenderSettings');button.disabled=true;try{const data=await request('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(collectRenderSettings())});$('outputPathStatus').textContent=`Ready · ${data.output_dir}`;notify('Caption and output defaults saved')}catch(e){notify(e.message);$('outputPathStatus').textContent=e.message}finally{button.disabled=false}});
+$('openOutputFolder').addEventListener('click',async()=>{try{await request('/api/settings/open-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){notify(e.message)}});
+async function boot(){try{const status=await request('/api/status');setAiProviders(status.providers);const job=status.active_job||status.latest_job;if(job){paintJob(job);if(!['complete','failed','cancelled'].includes(job.status))beginPolling(job.id)}await Promise.all([loadRenderSettings(),refreshAiPanel(),refreshHistory()])}catch(e){$('ollamaText').textContent='Dashboard connection issue';$('ollamaDot').className='dot bad'}}boot();
+</script>
+</body>
+</html>

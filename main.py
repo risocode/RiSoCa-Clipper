@@ -25,14 +25,33 @@ def main() -> int:
         "--mode",
         choices=["api", "local"],
         default="api",
-        help="api (default, MuAPI) or local (remote URL, file://, or local path + faster-whisper + LLM provider + ffmpeg).",
+        help="api (default, MuAPI) or local (yt-dlp/local file + faster-whisper + Ollama/OpenAI/Gemini + FFmpeg).",
     )
-    parser.add_argument("--num-clips", type=int, default=3, help="How many shorts to render (default: 3)")
+    parser.add_argument("--num-clips", type=int, default=3, help="How many shorts to render (3–15; default: 3)")
+    parser.add_argument("--analysis-depth", choices=["fast", "balanced", "deep"], default="deep",
+                        help="Local highlight research depth (default: deep).")
     parser.add_argument("--aspect-ratio", default="9:16", help="Output aspect ratio (default: 9:16)")
-    parser.add_argument("--format", default="720", help="Source download resolution: 360 / 480 / 720 / 1080 (default: 720)")
+    parser.add_argument("--format", default="1080", help="Maximum source download resolution: 360 / 480 / 720 / 1080 (default: 1080)")
     parser.add_argument("--language", default=None, help="Force Whisper language code, e.g. 'en' (default: auto-detect)")
     parser.add_argument("--output-json", default=None, help="Write the full result JSON to this path")
+    parser.add_argument(
+        "--captions",
+        action="store_true",
+        help="Burn transcript captions into local-mode clips and save matching SRT sidecars.",
+    )
+    parser.add_argument(
+        "--caption-position", choices=["top", "bottom"], default="top",
+        help="Place captions above or below the frame in local mode (default: top).",
+    )
+    parser.add_argument(
+        "--caption-highlight-color", choices=["yellow", "red"], default="yellow",
+        help="Color of the spoken-word highlight in local-mode captions.",
+    )
     args = parser.parse_args()
+    if not 3 <= args.num_clips <= 15:
+        parser.error("--num-clips must be between 3 and 15.")
+    if args.captions and args.mode != "local":
+        parser.error("--captions is available only with --mode local.")
 
     try:
         result = generate_shorts(
@@ -42,6 +61,10 @@ def main() -> int:
             download_format=args.format,
             language=args.language,
             mode=args.mode,
+            captions=args.captions,
+            caption_position=args.caption_position,
+            caption_highlight_color=args.caption_highlight_color,
+            analysis_depth=args.analysis_depth,
         )
     except Exception as e:
         print(f"\nFAILED: {e}", file=sys.stderr)

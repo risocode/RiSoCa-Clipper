@@ -3,16 +3,16 @@
 [![Powered by MuAPI](https://img.shields.io/badge/Powered%20by-MuAPI-6366f1?style=flat-square&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAyQzYuNDggMiAyIDYuNDggMiAxMnM0LjQ4IDEwIDEwIDEwIDEwLTQuNDggMTAtMTBTMTcuNTIgMiAxMiAyem0tMSAxNHYtNGgtMnYtMmg0djZoLTJ6bTAtOFY2aDJ2MmgtMnoiLz48L3N2Zz4=)](https://muapi.ai?utm_source=github&utm_medium=badge&utm_campaign=ai-youtube-shorts-generator)
 
 
-**The open-source alternative to Opus Clip, Vidyo.ai, Klap, SubMagic, 2short.ai, and other AI clipping tools.** Drop in any long-form YouTube video and get back ranked, viral-ready 9:16 shorts — for free, with no per-clip credits, no watermarks, and full control over the highlight algorithm.
+**The open-source alternative to Opus Clip, Vidyo.ai, Klap, SubMagic, 2short.ai, and other AI clipping tools.** Drop in any long-form YouTube video and get back ranked, viral-ready 9:16 shorts â€” for free, with no per-clip credits, no watermarks, and full control over the highlight algorithm.
 
-Built for creators, agencies, and developers who don't want to pay $20–$300/month or be capped on minutes processed. Uses GPT-class LLM highlight detection and Whisper transcription to extract the most viral-worthy moments and auto-crop them vertically for TikTok, Reels, and Shorts.
+Built for creators, agencies, and developers who don't want to pay $20â€“$300/month or be capped on minutes processed. Uses GPT-class LLM highlight detection and Whisper transcription to extract the most viral-worthy moments and auto-crop them vertically for TikTok, Reels, and Shorts.
 
 <p align="center"><a href="https://www.youtube.com/watch?v=4Pt0RAlfvBg"><img src="https://i.ytimg.com/vi/4Pt0RAlfvBg/maxresdefault.jpg" width="720"></a></p>
-<p align="center"><a href="https://www.youtube.com/watch?v=4Pt0RAlfvBg"><b>▶  Watch: Best AI for hacking </b></a></p>
+<p align="center"><a href="https://www.youtube.com/watch?v=4Pt0RAlfvBg"><b>â–¶  Watch: Best AI for hacking </b></a></p>
 
-> **Building your own Opus Clip–style SaaS?** Skip the infra and ship on the same APIs that power this repo:
-> - [AI Clipping API](https://muapi.ai/playground/ai-clipping?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) — end-to-end clip selection + render
-> - [Auto-Crop API](https://muapi.ai/playground/autocrop?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) — vertical reframing only
+> **Building your own Opus Clipâ€“style SaaS?** Skip the infra and ship on the same APIs that power this repo:
+> - [AI Clipping API](https://muapi.ai/playground/ai-clipping?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) â€” end-to-end clip selection + render
+> - [Auto-Crop API](https://muapi.ai/playground/autocrop?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) â€” vertical reframing only
 
 ![longshorts](https://github.com/user-attachments/assets/3f5d1abf-bf3b-475f-8abf-5e253003453a)
 
@@ -22,39 +22,69 @@ Built for creators, agencies, and developers who don't want to pay $20–$300/mo
   </a>
 </p>
 
-> 🎨 **[Explore 50+ more open-source AI apps →](https://github.com/Anil-matcha/awesome-generative-ai-apps)**
+> ðŸŽ¨ **[Explore 50+ more open-source AI apps â†’](https://github.com/Anil-matcha/awesome-generative-ai-apps)**
 
 ## Why Use This Instead of Opus Clip / Vidyo.ai / Klap?
 
 | | This repo | Opus Clip / Vidyo.ai / Klap / SubMagic |
 |---|---|---|
-| **Price** | Free + open source (pay only for API usage) | $20–$300/month subscriptions |
-| **Per-clip credits** | None — process unlimited videos | Monthly minute caps, overage fees |
+| **Price** | Free + open source (pay only for API usage) | $20â€“$300/month subscriptions |
+| **Per-clip credits** | None â€” process unlimited videos | Monthly minute caps, overage fees |
 | **Watermarks** | Never | On free tiers |
 | **Highlight algorithm** | Fully editable virality framework | Black box |
 | **Output format** | Any aspect ratio, any resolution | Locked presets |
 | **Batch processing** | `xargs` an entire URL list | Manual upload one-by-one |
 | **JSON / API output** | Built-in (`--output-json`) | Limited or paid tier only |
-| **Self-hostable** | Yes — runs on your machine or server | SaaS only, your videos sit on their servers |
-| **White-label / embeddable** | Yes — MIT licensed, import as Python lib | No |
+| **Self-hostable** | Yes â€” runs on your machine or server | SaaS only, your videos sit on their servers |
+| **White-label / embeddable** | Yes â€” MIT licensed, import as Python lib | No |
 
 ## Features
 
-- **🎬 YouTube In, Vertical Out**: Hand it any YouTube URL — get back N viral-ready 9:16 mp4s
-- **🔀 Two Modes — API (fast) or Local (offline)**: Default `--mode api` uses MuAPI for download/transcription/cropping; `--mode local` runs entirely on your machine with `yt-dlp`, `faster-whisper`, and `ffmpeg`/`opencv`, and lets you pick OpenAI or Gemini for highlight ranking
-- **🤖 Virality-Aware Highlight Selection**: Clips ranked on hooks, emotional peaks, opinion bombs, revelation moments, conflict, quotable lines, story peaks, and practical value — not just generic "interesting"
-- **📈 Score + Hook + Reason for Every Clip**: Each highlight comes with a viral score, an opening hook line, and a one-sentence explanation of why it works
-- **🎤 Whisper Transcription, Your Choice**: Cloud (`/openai-whisper` via MuAPI) or local (`faster-whisper`, CPU or CUDA) — same downstream output shape
-- **🧩 Long-Video Aware**: Videos over 30 minutes are auto-chunked with overlap so nothing gets missed
-- **♻️ Smart Dedupe**: Overlapping highlights are collapsed by score so you never get two near-duplicate clips
-- **🎯 Smart Vertical Crop**: API mode uses MuAPI's auto-crop; local mode runs OpenCV face tracking with motion smoothing
-- **📱 Any Aspect Ratio**: 9:16 for TikTok/Reels/Shorts, 1:1 for square, anything else by flag
-- **🧰 CLI + Python Library**: Use it from the shell or import `generate_shorts(...)` into your own pipeline
-- **📦 JSON Output**: `--output-json` dumps the full result (transcript + every candidate highlight + final clip URLs/paths) for downstream automation
+- **ðŸŽ¬ YouTube In, Vertical Out**: Hand it any YouTube URL â€” get back N viral-ready 9:16 mp4s
+- **ðŸ”€ Two Modes â€” API or Local**: Default `--mode api` uses MuAPI; `--mode local` uses `yt-dlp`, `faster-whisper`, FFmpeg, and OpenCV, with Ollama, OpenAI, or Gemini for highlight ranking
+- **ðŸ¤– Virality-Aware Highlight Selection**: Clips ranked on hooks, emotional peaks, opinion bombs, revelation moments, conflict, quotable lines, story peaks, and practical value â€” not just generic "interesting"
+- **ðŸ“ˆ Score + Hook + Reason for Every Clip**: Each highlight comes with a viral score, an opening hook line, and a one-sentence explanation of why it works
+- **ðŸŽ¤ Whisper Transcription, Your Choice**: Cloud (`/openai-whisper` via MuAPI) or local (`faster-whisper`, CPU or CUDA) â€” same downstream output shape
+- **ðŸ§© Long-Video Aware**: Videos over 30 minutes are auto-chunked with overlap so nothing gets missed
+- **â™»ï¸ Smart Dedupe**: Overlapping highlights are collapsed by score so you never get two near-duplicate clips
+- **ðŸŽ¯ Smart Vertical Crop**: API mode uses MuAPI's auto-crop; local mode runs OpenCV face tracking with motion smoothing
+- **ðŸ“± Any Aspect Ratio**: 9:16 for TikTok/Reels/Shorts, 1:1 for square, anything else by flag
+- **ðŸ§° CLI + Python Library**: Use it from the shell or import `generate_shorts(...)` into your own pipeline
+- **ðŸ“¦ JSON Output**: `--output-json` dumps the full result (transcript + every candidate highlight + final clip URLs/paths) for downstream automation
+
+## Windows Dashboard (Recommended for RiSoCa Cliper)
+
+1. Copy `.env.example` to `.env` and configure your providers. For RunPod Ollama, start an SSH tunnel to the pod first; the dashboard launcher does not install or start Ollama on this PC. On first use, `Start-Dashboard.ps1` creates a separate Python environment, installs packages, and opens http://127.0.0.1:8765.
+2. Paste a public YouTube link, choose 3â€“15 clips, video shape, source quality, AI provider/model, analysis depth, crop position, and captions, then choose **Create clips**.
+3. Follow the real download, transcription, video reconnaissance, highlight research, and rendering updates. The analysis panel reports scene and candidate counts. Play clips in the page, inspect researched alternatives, or open the job's output folder.
+4. Open **Jobs** to browse finished work, view its clips, reopen its output folder, or clip the same video again. **New clipping** starts a fresh job for another link.
+5. To stop the background dashboard, run `.\Stop-Dashboard.ps1`. Stopping the dashboard does not stop unrelated Python, FFmpeg, or Ollama processes. A running job can be stopped from **Stop job** in the page.
+
+The dashboard binds to 127.0.0.1:8765. With the default remote Ollama setup, an SSH tunnel maps 127.0.0.1:11435 on this PC to 127.0.0.1:11434 on RunPod. No model weights are stored on this PC. Keep the SSD connected and do not run the project on both computers at once.
+
+New dashboard jobs are saved under Output\Clips inside the SSD project folder. Existing clip folders are not moved or overwritten; if a title folder already exists, a number is added. Job history and caches stay under AI\History and AI\Cache on the SSD.
+
+New dashboard clips are at least **60 seconds** long, with no maximum by default. The AI keeps the complete natural event when it runs longer than a minute. A shorter moment is extended only with surrounding context and is marked for review; source videos under one minute cannot meet the minimum. Timing edits may be any length of 1:00 or longer, up to the source video end. Set `MAX_CLIP_DURATION` in `.env` only if you want an upper limit. Previously created clips remain unchanged and appear in history when their saved upload package is available.
+
+After clips finish, each preview includes the highlight category, score, explanation, and evidence summary. Edit its start/end time and render a new version without overwriting the prior MP4; accept or reject clips, and render researched alternatives for review. Upload suggestions include an editable title, hashtags, description, and three thumbnail text ideas. Save your choices with **Save upload details**. These are publishing aids, not a YouTube auto-upload or a promise of views. Thumbnail ideas are text overlays; the dashboard does not generate thumbnail images.
+
+### Why the old sample looked soft
+
+The cached sample input was **854Ã—480, AV1, 30 fps, about 0.82 Mbps**. A 9:16 crop from that landscape frame contains only **270Ã—480 source pixels**. The old output was **720Ã—1280, H.264, 30 fps, about 3.70 Mbps**, so it enlarged the crop by 2.67Ã— in each direction. The higher output bitrate could not restore detail missing from the crop.
+
+This sample is available from YouTube at up to 1920Ã—1080, 60 fps. The local dashboard now requests up to 1080p, preserves the source frame rate, crops and encodes each clip in one FFmpeg pass at CRF 18, and does not enlarge the crop. From a 1920Ã—1080 landscape source, a 9:16 clip is therefore about **608Ã—1080**; its actual pixels, codec, frame rate, size, and duration are shown on the clip card. If YouTube provides only a lower resolution, the output stays at that crop's native dimensions. 480p and 720p remain available for smaller/faster downloads.
+
+The old crop was a steady center crop when no face was detected, which is common for gameplay and slides. The dashboard exposes left, center, and right crop positions. Captions use word-level Whisper timestamps and burn in with a moving spoken-word highlight; choose yellow or red. Source downloads, transcripts, detailed visual/audio sampling, scene analysis, sampled frame previews, and verified highlight candidates are kept in the project cache for reuse. Cache retention defaults to **keep until cleared**; `LOCAL_CACHE_RETENTION_DAYS` can be set to a positive number to enable expiry for RiSoCa-owned cache folders. Final videos and upload metadata stay in their job folders.
+
+To make more clips from a previously processed video, submit the same URL. Cached research stays on the SSD; completed clips are kept in Output\Clips.
+
+If Gemini or OpenAI temporarily returns a quota, rate-limit, timeout, or service-unavailable error, the running job can continue highlight analysis with the selected Ollama text model when the configured Ollama endpoint is available. A failed cloud job also offers **Continue with Ollama**; this creates a new job with the same video and clip settings, and uses saved source/transcript/video scan and highlight checkpoints. No paid cloud provider is selected automatically.
+
+Caption lines wrap to a readable width and use a smaller outlined font on portrait clips so a long sentence does not cover most of the picture. Local analysis samples the complete source for scene, visual-change, and loud-audio events, then uses optional Ollama vision descriptions and transcript-anchored Qwen reasoning to discover, verify, score, and diversify candidates. OpenCV motion and loudness measurements are clues only; they do not prove a specific event happened. The app does not invent extra moments to fill the requested count.
 
 ## Quick Start (No Setup)
 
-Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-clipping?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) gives you the same Opus Clip–style pipeline as a single HTTP call — no Python, no dependencies, pay-per-clip instead of monthly subscriptions.
+Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-clipping?utm_source=github&utm_medium=readme&utm_campaign=ai-youtube-shorts-generator) gives you the same Opus Clipâ€“style pipeline as a single HTTP call â€” no Python, no dependencies, pay-per-clip instead of monthly subscriptions.
 
 ---
 
@@ -63,15 +93,15 @@ Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-cl
 ### Prerequisites
 
 - Python 3.10+
-- For **API mode (default)**: a MuAPI key — powers download, transcription, highlight ranking, and clipping in a single dependency
-- For **Local mode** (`--mode local`): `ffmpeg` on your PATH and an LLM API key (`OPENAI_API_KEY` or `GEMINI_API_KEY`; only the LLM step is remote)
+- For **API mode (default)**: a MuAPI key â€” powers download, transcription, highlight ranking, and clipping in a single dependency
+- For **Local mode** (`--mode local`): FFmpeg on PATH and an Ollama endpoint reachable at `OLLAMA_BASE_URL`, or an OpenAI/Gemini API key. For RunPod, use an SSH tunnel; do not download models to this PC.
 
 ### Steps
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/SamurAIGPT/AI-Youtube-Shorts-Generator.git
-   cd AI-Youtube-Shorts-Generator
+   git clone https://github.com/risocode/RiSoCa-Clipper.git
+   cd RiSoCa-Clipper
    ```
 
 2. **Create and activate a virtual environment:**
@@ -89,37 +119,61 @@ Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-cl
 
 4. **Set up environment variables:**
 
-   Create a `.env` file in the project root:
+   Copy the template and edit `.env` with your provider keys and service settings. Keep `.env` private; it is ignored by Git.
    ```bash
-   # API mode (default)
-   MUAPI_API_KEY=your_muapi_key_here
-
-   # Local mode (--mode local)
-   LLM_PROVIDER=openai         # openai or gemini
-   OPENAI_API_KEY=your_openai_key_here
-   OPENAI_MODEL=gpt-4o-mini          # optional, default gpt-4o-mini
-   GEMINI_API_KEY=your_gemini_key_here
-   GEMINI_MODEL=gemini-2.5-flash      # optional, default gemini-2.5-flash
-   LOCAL_WHISPER_MODEL=base          # tiny / base / small / medium / large-v3
-   LOCAL_WHISPER_DEVICE=auto         # auto / cpu / cuda
-   LOCAL_OUTPUT_DIR=output           # where local mp4s land
+   cp .env.example .env
    ```
 
 ## Usage
 
-### Single video (API mode — default)
+### Local Clipper with RunPod Ollama (Windows)
+
+The current Windows app runs its download, transcription, and FFmpeg pipeline on this PC. Its Ollama calls can go to the RunPod L40S through an SSH port forward, so model weights stay on RunPod. The dashboard launcher no longer starts a local Ollama server.
+
+1. Copy `.env.example` to `.env` and fill in the RunPod SSH host and key path.
+2. In a PowerShell window, open the tunnel (replace the host with the SSH host shown by RunPod):
+
+       ssh -N -L 11435:127.0.0.1:11434 -p 22 root@YOUR_RUNPOD_SSH_HOST
+
+   Keep that window open. If RunPod specifies a different SSH port or username, use those values.
+3. Set `OLLAMA_BASE_URL=http://127.0.0.1:11435` and select model names already installed on the RunPod Ollama server.
+4. In another PowerShell window, run `Start-Dashboard.ps1`.
+
+Do not run `AI\Scripts\start-server.ps1` for this setup; it starts a local Ollama process. The project currently has no RunPod job worker or Cloudflare R2 transfer implementation. The worker and storage variables in `.env.example` are reserved configuration placeholders for that future service, not active features. The dashboard remains local at `http://127.0.0.1:8765`.
+
+Run the complete local pipeline on a YouTube URL:
+
+    .\.venv-$env:COMPUTERNAME\Scripts\python.exe .\main.py "https://www.youtube.com/watch?v=VIDEO_ID" --mode local --num-clips 3 --aspect-ratio 9:16 --format 480
+
+Dashboard clips are saved under `D:\Youtube Clips` by default. Change the output folder in the dashboard's Settings page; the absolute destination is saved for future sessions. Existing clips are never moved or overwritten.
+
+Add `--captions` to burn the timed transcript captions into each MP4. Temporary caption sidecars are deleted after rendering.
+
+The verified sample run for this PC was:
+
+    .\.venv-$env:COMPUTERNAME\Scripts\python.exe .\main.py "https://www.youtube.com/watch?v=-qIhJhkv9TM" --mode local --num-clips 3 --aspect-ratio 9:16 --format 1080 --captions --output-json output\gta6_fails_8_results_captioned.json
+
+### Single video (API mode â€” default)
 
 ```bash
 python main.py "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-### Single video (Local mode — runs offline except for the LLM call)
+Run the complete local pipeline on a YouTube URL:
+
+```powershell
+.\.venv-$env:COMPUTERNAME\Scripts\python.exe .\main.py "https://www.youtube.com/watch?v=VIDEO_ID" --mode local --num-clips 3 --aspect-ratio 9:16 --format 480
+```
+
+Dashboard clips are saved under `D:\Youtube Clips` by default. Change the output folder in the dashboard's Settings page; the absolute destination is saved for future sessions. Existing clips are never moved or overwritten.
+
+### Single video (Local mode)
 
 ```bash
 python main.py "https://www.youtube.com/watch?v=VIDEO_ID" --mode local
 ```
 
-Local mode writes the rendered shorts to `./output/short_01.mp4`, `short_02.mp4`, … (override with `LOCAL_OUTPUT_DIR`).
+Local dashboard mode writes rendered shorts to `D:\Youtube Clips\<AI clip title>\` by default (change it in Settings or override `CLIP_OUTPUT_DIR`).
 
 ### Security notes
 
@@ -166,6 +220,10 @@ Local transcription is cached as an `.srt` file in `LOCAL_OUTPUT_DIR` using the
 video's base name. If the cache already exists and is newer than the source
 file, the app reuses it instead of running Whisper again.
 
+Run the project checks from the repository root with:
+
+    .\.venv-$env:COMPUTERNAME\Scripts\python.exe -m unittest discover -s tests -v
+
 Local downloads are also cached in `LOCAL_OUTPUT_DIR` as
 `source_<youtube_id>.mp4` when the input is a YouTube URL. If that file already
 exists, the app skips `yt-dlp` and reuses the cached video.
@@ -185,9 +243,9 @@ xargs -a urls.txt -I{} python main.py "{}"
 | `--mode` | `api` | `api` (MuAPI, fast, no setup) or `local` (remote URL, `file://`, or local path + faster-whisper + LLM provider + ffmpeg) |
 | `--num-clips` | `3` | How many shorts to render |
 | `--aspect-ratio` | `9:16` | Any ratio; `9:16` for TikTok/Reels, `1:1` for square |
-| `--format` | `720` | Source download resolution: `360` / `480` / `720` / `1080` |
+| `--format` | `1080` | Maximum source download resolution: `360` / `480` / `720` / `1080` |
 | `--language` | auto | Force Whisper language code (e.g. `en`) |
-| `--output-json` | — | Dump the full result (transcript + all candidates) to a file |
+| `--output-json` | â€” | Dump the full result (transcript + all candidates) to a file |
 
 ### API mode vs Local mode
 
@@ -195,10 +253,10 @@ xargs -a urls.txt -I{} python main.py "{}"
 |---|---|---|
 | Download | MuAPI `/youtube-download` | `yt-dlp` for remote URLs, direct file path for local inputs |
 | Transcription | MuAPI `/openai-whisper` | `faster-whisper` (CPU or CUDA) |
-| Highlight LLM | MuAPI `gpt-5-mini` | `LLM_PROVIDER=openai` uses OpenAI (`gpt-4o-mini` by default), `LLM_PROVIDER=gemini` uses Gemini (`gemini-2.5-flash` by default) |
+| Highlight LLM | MuAPI `gpt-5-mini` | Dashboard selects Ollama, Gemini, or OpenAI per job; CLI uses `LLM_PROVIDER` and its configured model |
 | Vertical crop | MuAPI `/autocrop` | `ffmpeg` + OpenCV face tracking |
 | Output | hosted URLs | local mp4 paths |
-| Required keys | `MUAPI_API_KEY` | `OPENAI_API_KEY` or `GEMINI_API_KEY` (+ `ffmpeg` on PATH) |
+| Required keys | `MUAPI_API_KEY` | No API key for Ollama; OpenAI/Gemini need their own key (+ `ffmpeg` on PATH) |
 
 ## How It Works
 
@@ -206,8 +264,8 @@ xargs -a urls.txt -I{} python main.py "{}"
 2. **Transcribe**: MuAPI `/openai-whisper` produces a timestamped transcript (verbose_json segments)
 3. **Detect content type**: An LLM classifies the video (podcast, interview, tutorial, vlog, etc.) and density, so the prompt can be tuned per content style
 4. **Long-video chunking**: Videos > 30 min are split into 20-min overlapping chunks
-5. **Highlight ranking**: An LLM scans the transcript through a virality framework — hook moments, emotional peaks, opinion bombs, revelations, conflict, quotables, story peaks, practical value — and emits ranked candidates with scores 0–100
-6. **Dedupe**: Overlapping candidates are collapsed by score (>50% overlap → keep the higher score)
+5. **Highlight ranking**: An LLM scans the transcript through a virality framework â€” hook moments, emotional peaks, opinion bombs, revelations, conflict, quotables, story peaks, practical value â€” and emits ranked candidates with scores 0â€“100
+6. **Dedupe**: Overlapping candidates are collapsed by score (>50% overlap â†’ keep the higher score)
 7. **Top-N selection**: The top `--num-clips` candidates are selected
 8. **Auto-crop**: Each highlight is rendered as a vertical short at the requested aspect ratio
 
@@ -219,10 +277,10 @@ Console output looks like:
 
 ```
 ========================================================================
-Highlights:    7 candidates → kept top 3
+Highlights:    7 candidates â†’ kept top 3
 ========================================================================
 
-#1  score=92  124.3s → 187.6s
+#1  score=92  124.3s â†’ 187.6s
      title:  The one mistake that cost me $50K
      hook:   "Nobody talks about this, but it killed my first startup..."
      clip:   https://.../short_1.mp4
@@ -255,16 +313,16 @@ Highlights:    7 candidates → kept top 3
 
 ### Highlight selection criteria
 Edit `shorts_generator/highlights.py`:
-- **Virality framework**: `VIRALITY_CRITERIA` — the ranked list of signals the LLM optimizes for
-- **System prompt**: `HIGHLIGHT_SYSTEM_PROMPT` — duration sweet spot, hook rules, JSON schema
-- **Chunk size**: `CHUNK_SIZE_SECONDS` (default 1200) — chunk length for long videos
-- **Long-video threshold**: `LONG_VIDEO_THRESHOLD` (default 1800) — videos longer than this are chunked
-- **Chunk overlap**: `CHUNK_OVERLAP_SECONDS` (default 60) — overlap between chunks so cross-boundary clips aren't missed
+- **Virality framework**: `VIRALITY_CRITERIA` â€” the ranked list of signals the LLM optimizes for
+- **System prompt**: `HIGHLIGHT_SYSTEM_PROMPT` â€” duration sweet spot, hook rules, JSON schema
+- **Chunk size**: `CHUNK_SIZE_SECONDS` (default 1200) â€” chunk length for long videos
+- **Long-video threshold**: `LONG_VIDEO_THRESHOLD` (default 1800) â€” videos longer than this are chunked
+- **Chunk overlap**: `CHUNK_OVERLAP_SECONDS` (default 60) â€” overlap between chunks so cross-boundary clips aren't missed
 
 ### Polling / timeout
 Edit `shorts_generator/config.py` (or set env vars):
-- `MUAPI_POLL_INTERVAL` (default 5s) — seconds between job-status polls
-- `MUAPI_POLL_TIMEOUT` (default 1800s) — give up after this long
+- `MUAPI_POLL_INTERVAL` (default 5s) â€” seconds between job-status polls
+- `MUAPI_POLL_TIMEOUT` (default 1800s) â€” give up after this long
 
 ### Whisper transcription
 Audio is transcribed by MuAPI's `/openai-whisper` endpoint (server-side `whisper-1`). Pass `--language <code>` to lock the recognition to a specific language; otherwise it auto-detects.
@@ -273,23 +331,23 @@ Audio is transcribed by MuAPI's `/openai-whisper` endpoint (server-side `whisper
 
 ```
 AI-Youtube-Shorts-Generator/
-├── main.py                       CLI entry point
-├── requirements.txt              core deps (api mode)
-├── requirements-local.txt        optional deps for --mode local
-├── .env.example
-└── shorts_generator/
-    ├── config.py                 env / settings (MuAPI + local LLM + Whisper)
-    ├── muapi.py                  generic submit + poll wrapper
-    ├── downloader.py             API mode: YouTube download via MuAPI
-    ├── transcriber.py            API mode: MuAPI /openai-whisper client
-    ├── highlights.py             shared LLM virality ranking (pluggable backend)
-    ├── clipper.py                API mode: MuAPI /autocrop
-    ├── pipeline.py               mode dispatcher (api ↔ local)
-    └── local/                    --mode local backends (offline)
-        ├── downloader.py         yt-dlp download
-        ├── transcriber.py        faster-whisper transcription
-        ├── llm.py                OpenAI or Gemini client selector
-        └── clipper.py            ffmpeg cut + OpenCV vertical crop
+â”œâ”€â”€ main.py                       CLI entry point
+â”œâ”€â”€ requirements.txt              core deps (api mode)
+â”œâ”€â”€ requirements-local.txt        optional deps for --mode local
+â”œâ”€â”€ .env.example
+â””â”€â”€ shorts_generator/
+    â”œâ”€â”€ config.py                 env / settings (MuAPI + local LLM + Whisper)
+    â”œâ”€â”€ muapi.py                  generic submit + poll wrapper
+    â”œâ”€â”€ downloader.py             API mode: YouTube download via MuAPI
+    â”œâ”€â”€ transcriber.py            API mode: MuAPI /openai-whisper client
+    â”œâ”€â”€ highlights.py             shared LLM virality ranking (pluggable backend)
+    â”œâ”€â”€ clipper.py                API mode: MuAPI /autocrop
+    â”œâ”€â”€ pipeline.py               mode dispatcher (api â†” local)
+    â””â”€â”€ local/                    --mode local backends (offline)
+        â”œâ”€â”€ downloader.py         yt-dlp download
+        â”œâ”€â”€ transcriber.py        faster-whisper transcription
+        â”œâ”€â”€ llm.py                OpenAI or Gemini client selector
+        â””â”€â”€ clipper.py            ffmpeg cut + OpenCV vertical crop
 ```
 
 ## Troubleshooting
@@ -310,11 +368,11 @@ This project is licensed under the MIT License.
 
 ## Related Projects
 
-- [awesome-vibecoded-saas](https://github.com/Anil-matcha/awesome-vibecoded-saas) — broader catalog of open-source SaaS alternatives featuring this Shorts workflow.
-- [Muapi open-source alternatives](https://muapi.ai/open-source/alternative) — compare the Shorts workflow with the paid creator tools it targets.
+- [awesome-vibecoded-saas](https://github.com/Anil-matcha/awesome-vibecoded-saas) â€” broader catalog of open-source SaaS alternatives featuring this Shorts workflow.
+- [Muapi open-source alternatives](https://muapi.ai/open-source/alternative) â€” compare the Shorts workflow with the paid creator tools it targets.
 - [AI Influencer Generator](https://github.com/SamurAIGPT/AI-Influencer-Generator)
 - [Text to Video AI](https://github.com/SamurAIGPT/Text-To-Video-AI)
 - [Faceless Video Generator](https://github.com/SamurAIGPT/Faceless-Video-Generator)
 - [AI B-roll Generator](https://github.com/Anil-matcha/AI-B-roll)
 - [No-code YouTube Shorts Generator](https://www.vadoo.tv/clip-youtube-video)
-- [ai-creator-academy](https://github.com/Anil-matcha/ai-creator-academy) — free curriculum teaching creators how to monetize AI-generated shorts and video content
+- [ai-creator-academy](https://github.com/Anil-matcha/ai-creator-academy) â€” free curriculum teaching creators how to monetize AI-generated shorts and video content

@@ -1,10 +1,19 @@
 import os
 import re
+import ipaddress
+import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+from .ai_resources import (
+    AI_ROOT, AI_TEMP_DIR, CACHE_PROCESSING, CACHE_WHISPER, CACHE_VISION,
+    OLLAMA_EXECUTABLE, OLLAMA_MODELS_DIR, ensure_ai_layout,
+    selected_text_model, selected_vision_model,
+)
 
 MUAPI_API_KEY = os.getenv("MUAPI_API_KEY", "").strip()
 
@@ -50,13 +59,94 @@ POLL_TIMEOUT_SECONDS = float(os.getenv("MUAPI_POLL_TIMEOUT", "600"))
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+try:
+    GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "300"))
+except ValueError as exc:
+    raise RuntimeError("GEMINI_TIMEOUT_SECONDS must be numeric.") from exc
+if GEMINI_TIMEOUT_SECONDS <= 0:
+    raise RuntimeError("GEMINI_TIMEOUT_SECONDS must be positive.")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").strip().lower()
+
+
+def _ollama_base_url() -> str:
+    value = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11435").strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+        is_loopback = bool(host) and (
+            host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
+        )
+    except ValueError as exc:
+        raise RuntimeError("OLLAMA_BASE_URL must be a valid local HTTP URL.") from exc
+
+    if (
+        parsed.scheme.lower() != "http"
+        or not is_loopback
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or port is None
+    ):
+        raise RuntimeError(
+            "OLLAMA_BASE_URL must point to a local Ollama server, for example "
+            "http://127.0.0.1:11435."
+        )
+    return value
+
+
+OLLAMA_BASE_URL = _ollama_base_url()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
+OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "").strip()
+ensure_ai_layout(
+    base_url=OLLAMA_BASE_URL,
+    text_model=OLLAMA_MODEL,
+    vision_model=OLLAMA_VISION_MODEL,
+)
+OLLAMA_MODEL = selected_text_model(OLLAMA_MODEL)
+OLLAMA_VISION_MODEL = selected_vision_model(OLLAMA_VISION_MODEL)
+OLLAMA_MODELS = str(OLLAMA_MODELS_DIR)
+OLLAMA_EXE = str(OLLAMA_EXECUTABLE)
+os.environ["OLLAMA_MODELS"] = OLLAMA_MODELS
+os.environ["HF_HOME"] = str(CACHE_WHISPER)
+os.environ["HUGGINGFACE_HUB_CACHE"] = str(CACHE_WHISPER / "hub")
+os.environ["TRANSFORMERS_CACHE"] = str(CACHE_WHISPER / "transformers")
+tempfile.tempdir = str(AI_TEMP_DIR)
+try:
+    OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300"))
+    OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+except ValueError as exc:
+    raise RuntimeError("OLLAMA_TIMEOUT_SECONDS and OLLAMA_NUM_CTX must be numeric.") from exc
+if OLLAMA_TIMEOUT_SECONDS <= 0 or OLLAMA_NUM_CTX < 1024:
+    raise RuntimeError("OLLAMA_TIMEOUT_SECONDS must be positive and OLLAMA_NUM_CTX at least 1024.")
+
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "base")
 LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "auto")  # auto / cpu / cuda
 LOCAL_OUTPUT_DIR = os.path.abspath(
     os.path.expanduser(os.getenv("LOCAL_OUTPUT_DIR", "output").strip() or "output")
 )
+_clip_output_value = os.path.expandvars(os.path.expanduser(
+    os.getenv("CLIP_OUTPUT_DIR", r"D:\Youtube Clips").strip() or r"D:\Youtube Clips"
+))
+_clip_output_path = Path(_clip_output_value)
+if not _clip_output_path.is_absolute():
+    _clip_output_path = AI_ROOT.parent / _clip_output_path
+CLIP_OUTPUT_DIR = str(_clip_output_path.resolve())
+LOCAL_CACHE_DIR = os.path.abspath(
+    os.path.expanduser(
+        os.getenv("LOCAL_CACHE_DIR", str(CACHE_PROCESSING)).strip()
+        or str(CACHE_PROCESSING)
+    )
+)
+try:
+    LOCAL_CACHE_RETENTION_DAYS = int(os.getenv("LOCAL_CACHE_RETENTION_DAYS", "0"))
+    if LOCAL_CACHE_RETENTION_DAYS < 0:
+        raise ValueError("must be zero or greater")
+except ValueError as exc:
+    raise RuntimeError("LOCAL_CACHE_RETENTION_DAYS must be zero (keep until cleared) or a positive whole number of days.") from exc
 
 # VAD (Voice Activity Detection) settings for faster-whisper
 # Default threshold is 0.5; lower = more sensitive, higher = less sensitive
@@ -129,7 +219,5 @@ def require_gemini_key() -> str:
     return _require_key(
         GEMINI_API_KEY,
         "GEMINI_API_KEY",
-        "Local mode needs a Gemini key when LLM_PROVIDER=gemini. Add it to your .env or export it, "
-        "or switch LLM_PROVIDER back to openai.",
-        expected_prefix="AIza",
+        "Gemini needs an API key. Add GEMINI_API_KEY to your project .env file, or choose another configured provider.",
     )

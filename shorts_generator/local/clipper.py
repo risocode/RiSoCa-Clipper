@@ -1,20 +1,87 @@
-"""Local clipping: ffmpeg subclip + OpenCV face-aware vertical crop.
-
-Two stages per highlight:
-  1. Cut the source video to [start, end] with ffmpeg (re-encoded, audio kept).
-  2. Reframe the cut to the target aspect ratio. For 9:16 we slide a vertical
-     window horizontally across the frame to keep faces centred (Haar
-     cascade — same approach as the original repo, no external models).
-"""
+"""Single-pass FFmpeg clipping with native-resolution framing and captions."""
+import json
 import os
+import re
+import shutil
 import subprocess
-from typing import Dict, List, Optional, Tuple
+import textwrap
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
 
 from ..config import LOCAL_OUTPUT_DIR
+from .reframing import estimate_subject_crop
+
+
+CAPTION_FONT_CHOICES = (
+    "Arial", "Roboto", "Montserrat", "Poppins", "Bebas Neue", "Anton", "Oswald",
+    "Impact", "Segoe UI",
+)
+CAPTION_FONT_STYLES = {"regular": (0, 0), "bold": (-1, 0), "italic": (0, -1), "bold_italic": (-1, -1)}
+
+
+def _font_roots() -> List[Path]:
+    roots = []
+    windir = os.getenv("WINDIR") or os.getenv("SystemRoot")
+    local = os.getenv("LOCALAPPDATA")
+    if windir:
+        roots.append(Path(windir) / "Fonts")
+    if local:
+        roots.append(Path(local) / "Microsoft" / "Windows" / "Fonts")
+    roots.extend((Path(__file__).resolve().parents[2] / "AI" / "Fonts", Path("/usr/share/fonts"), Path("/usr/local/share/fonts")))
+    return [root for root in roots if root.is_dir()]
+
+
+def find_caption_font_file(family: str) -> Optional[Path]:
+    """Locate an installed font file for libass; browser fonts are not sufficient."""
+    if family not in CAPTION_FONT_CHOICES:
+        return None
+    roots = _font_roots()
+    wanted = re.sub(r"[^a-z0-9]", "", family.casefold())
+    try:
+        import winreg
+        for hive, key_path in (
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"),
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"),
+        ):
+            try:
+                with winreg.OpenKey(hive, key_path) as key:
+                    for index in range(winreg.QueryInfoKey(key)[1]):
+                        name, value, _kind = winreg.EnumValue(key, index)
+                        compact_name = re.sub(r"[^a-z0-9]", "", name.casefold())
+                        if wanted not in compact_name:
+                            continue
+                        font_path = Path(value)
+                        candidates = [font_path] if font_path.is_absolute() else [root / font_path for root in roots]
+                        for candidate in candidates:
+                            if candidate.is_file():
+                                return candidate.resolve()
+            except OSError:
+                continue
+    except ImportError:
+        pass
+    for root in roots:
+        try:
+            for candidate in root.rglob("*"):
+                if candidate.suffix.casefold() not in {".ttf", ".otf", ".ttc"}:
+                    continue
+                stem = re.sub(r"[^a-z0-9]", "", candidate.stem.casefold())
+                if stem == wanted or stem.startswith(wanted):
+                    return candidate.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def available_caption_fonts() -> List[str]:
+    return [family for family in CAPTION_FONT_CHOICES if find_caption_font_file(family)]
+
+
+class CancelledError(RuntimeError):
+    """Raised when a dashboard user cancels a running render."""
 
 
 def _ratio(aspect_ratio: str) -> float:
-    """Parse '9:16' → 9/16, '1:1' → 1.0."""
     try:
         w, h = aspect_ratio.split(":")
         return float(w) / float(h)
@@ -22,150 +89,456 @@ def _ratio(aspect_ratio: str) -> float:
         return 9.0 / 16.0
 
 
-def _cut_subclip(source_path: str, start: float, end: float, out_path: str) -> str:
-    """ffmpeg -ss start -to end → re-encoded mp4 with audio."""
-    source_path = os.path.abspath(os.path.expanduser(source_path))
-    out_path = os.path.abspath(os.path.expanduser(out_path))
-    cmd = [
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-i", source_path,
-        "-ss", f"{start:.3f}",
-        "-to", f"{end:.3f}",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-        "-c:a", "aac", "-b:a", "128k",
-        out_path,
-    ]
-    subprocess.run(cmd, check=True)
-    return out_path
+def _srt_timestamp(seconds: float) -> str:
+    total_ms = max(0, int(round(seconds * 1000)))
+    hours, remainder = divmod(total_ms, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    whole_seconds, millis = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d},{millis:03d}"
 
 
-def _reframe_vertical(in_path: str, out_path: str, aspect_ratio: str) -> str:
-    """Crop the cut clip to the target aspect ratio, tracking faces if possible."""
-    in_path = os.path.abspath(os.path.expanduser(in_path))
-    out_path = os.path.abspath(os.path.expanduser(out_path))
-    try:
-        import cv2  # type: ignore
-    except ImportError as e:
-        raise RuntimeError(
-            "opencv-python is required for --mode local. Install it with:\n"
-            "    pip install -r requirements-local.txt"
-        ) from e
+def _ass_timestamp(seconds: float) -> str:
+    centiseconds = max(0, int(round(seconds * 100)))
+    hours, remainder = divmod(centiseconds, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    whole_seconds, fraction = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{whole_seconds:02d}.{fraction:02d}"
 
-    target_ratio = _ratio(aspect_ratio)
-    cap = cv2.VideoCapture(in_path)
-    if not cap.isOpened():
-        raise RuntimeError(f"could not open {in_path}")
 
-    src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+def _join_caption_words(words: List[Dict]) -> str:
+    text = ""
+    for word in words:
+        token = str(word["text"]).strip()
+        if not token:
+            continue
+        no_space = bool(re.match(r"^[,.;:!?%\)\]\}’']", token))
+        text += ("" if not text or no_space else " ") + token
+    return text
 
-    # Compute the largest crop that fits inside the frame at the target ratio.
-    if target_ratio < src_w / src_h:
-        crop_h = src_h
-        crop_w = int(crop_h * target_ratio)
-    else:
-        crop_w = src_w
-        crop_h = int(crop_w / target_ratio)
-    crop_w = max(2, crop_w - (crop_w % 2))
-    crop_h = max(2, crop_h - (crop_h % 2))
 
-    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+def _caption_token_lines(words: List[Dict], width: int = 30) -> List[List[Dict]]:
+    lines: List[List[Dict]] = [[]]
+    line_length = 0
+    for index, word in enumerate(words):
+        token = str(word["text"]).strip()
+        punctuation = bool(re.match(r"^[,.;:!?%\)\]\}’']", token))
+        separator = " " if lines[-1] and not punctuation else ""
+        if lines[-1] and line_length + len(separator) + len(token) > width:
+            lines.append([])
+            line_length = 0
+            separator = ""
+        lines[-1].append({**word, "index": index, "separator": separator})
+        line_length += len(separator) + len(token)
+    return lines
 
-    silent_path = out_path + ".silent.mp4"
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(silent_path, fourcc, fps, (crop_w, crop_h))
 
-    last_center: Optional[Tuple[int, int]] = None
-    smoothing = 0.15  # how aggressively to chase a new face position
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
-
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(40, 40))
-        if len(faces) > 0:
-            # Pick the largest face — usually the speaker.
-            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-            cx = x + w // 2
-            cy = y + h // 2
-            if last_center is None:
-                last_center = (cx, cy)
-            else:
-                lx, ly = last_center
-                last_center = (
-                    int(lx + (cx - lx) * smoothing),
-                    int(ly + (cy - ly) * smoothing),
+def _caption_groups(
+    transcript_segments: List[Dict], start_time: float, end_time: float, wrap_width: int = 30,
+) -> List[Dict]:
+    """Build short readable caption phrases, retaining word-level speech times."""
+    groups: List[Dict] = []
+    clip_duration = max(0.0, end_time - start_time)
+    for segment in transcript_segments:
+        source_start = float(segment.get("start", 0))
+        source_end = float(segment.get("end", 0))
+        if source_end <= start_time or source_start >= end_time:
+            continue
+        timed_words = []
+        for word in segment.get("words") or []:
+            raw = str(word.get("word", word.get("text", "")) or "")
+            if not raw.strip():
+                continue
+            word_start = float(word.get("start", source_start))
+            word_end = float(word.get("end", source_end))
+            if word_end <= start_time or word_start >= end_time or word_end <= word_start:
+                continue
+            token = raw.strip()
+            if not re.search(r"\w", token) and timed_words:
+                timed_words[-1]["text"] += token
+                timed_words[-1]["end"] = min(
+                    clip_duration, max(timed_words[-1]["end"], word_end - start_time)
                 )
-        if last_center is None:
-            last_center = (src_w // 2, src_h // 2)
+                continue
+            timed_words.append({
+                "start": max(0.0, word_start - start_time),
+                "end": min(clip_duration, word_end - start_time),
+                "text": token,
+            })
 
-        cx, cy = last_center
-        x0 = max(0, min(src_w - crop_w, cx - crop_w // 2))
-        y0 = max(0, min(src_h - crop_h, cy - crop_h // 2))
-        cropped = frame[y0:y0 + crop_h, x0:x0 + crop_w]
-        writer.write(cropped)
+        if not timed_words:
+            text = str(segment.get("text") or "").strip().replace("\r", "").replace("\n", " ")
+            if text:
+                groups.append({
+                    "start": max(0.0, source_start - start_time),
+                    "end": min(clip_duration, source_end - start_time),
+                    "words": [],
+                    "text": text,
+                })
+            continue
 
-    cap.release()
-    writer.release()
+        current: List[Dict] = []
+        for word in timed_words:
+            candidate = _join_caption_words(current + [word])
+            ends_sentence = bool(current and re.search(r"[.!?][\"’']?$", current[-1]["text"].strip()))
+            if current and (len(current) >= 6 or len(candidate) > wrap_width or ends_sentence):
+                groups.append({
+                    "start": current[0]["start"], "end": current[-1]["end"],
+                    "words": current, "text": _join_caption_words(current),
+                })
+                current = []
+            current.append(word)
+        if current:
+            groups.append({
+                "start": current[0]["start"], "end": current[-1]["end"],
+                "words": current, "text": _join_caption_words(current),
+            })
 
-    # Mux audio from the cut clip back onto the silent reframed video.
-    cmd = [
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-i", silent_path,
-        "-i", in_path,
-        "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "128k",
-        "-map", "0:v:0", "-map", "1:a:0?",
-        "-shortest",
-        out_path,
+    groups.sort(key=lambda group: (group["start"], group["end"]))
+    for index, group in enumerate(groups):
+        next_start = groups[index + 1]["start"] if index + 1 < len(groups) else clip_duration
+        readable_end = (
+            max(group["end"], group["start"] + 0.55) if group["words"] else group["end"]
+        )
+        group["display_end"] = min(
+            next_start,
+            clip_duration,
+            readable_end,
+        )
+        if group["words"]:
+            group["token_lines"] = _caption_token_lines(group["words"], width=wrap_width)
+            group["lines"] = [
+                "".join(item["separator"] + str(item["text"]).strip() for item in line)
+                for line in group["token_lines"]
+            ]
+        else:
+            group["lines"] = textwrap.wrap(
+                group["text"], width=wrap_width, break_long_words=False, break_on_hyphens=False
+            ) or [group["text"]]
+    return groups
+
+
+def _write_clip_captions(
+    transcript_segments: List[Dict], start_time: float, end_time: float, out_path: str
+) -> str:
+    lines: List[str] = []
+    index = 1
+    for group in _caption_groups(transcript_segments, start_time, end_time):
+        if group["display_end"] <= group["start"]:
+            continue
+        lines.extend([
+            str(index),
+            f"{_srt_timestamp(group['start'])} --> {_srt_timestamp(group['display_end'])}",
+            "\n".join(group["lines"]),
+            "",
+        ])
+        index += 1
+    caption_path = os.path.splitext(out_path)[0] + ".srt"
+    with open(caption_path, "w", encoding="utf-8-sig", newline="\n") as f:
+        f.write("\n".join(lines))
+    return caption_path
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+
+
+def _ass_phrase(group: Dict, active_word: Optional[int], highlight: str) -> str:
+    lines = []
+    for line in group.get("token_lines") or []:
+        tokens = []
+        for word in line:
+            token = str(word["text"]).strip()
+            text = _ass_escape(word["separator"] + token)
+            if word["index"] == active_word:
+                text = f"{{\\c{highlight}&\\b1}}{_ass_escape(token)}{{\\rDefault}}"
+                if word["separator"]:
+                    text = _ass_escape(word["separator"]) + text
+            tokens.append(text)
+        lines.append("".join(tokens))
+    return r"\N".join(lines)
+
+
+def _write_clip_ass_captions(
+    transcript_segments: List[Dict], start_time: float, end_time: float, out_path: str,
+    width: int, height: int, caption_position: str = "bottom", highlight_color: str = "yellow",
+    font_size: int = 52, font_family: str = "Arial", font_style: str = "bold",
+    outline: int = 3, shadow: int = 1,
+) -> str:
+    if not find_caption_font_file(font_family):
+        raise ValueError(f"The selected caption font '{font_family}' is not installed. Install it or choose an available font in Settings.")
+    if font_style not in CAPTION_FONT_STYLES:
+        raise ValueError("Choose a supported caption font style.")
+    colors = {"yellow": "&H0000FFFF", "red": "&H000000FF"}
+    highlight = colors.get(highlight_color, colors["yellow"])
+    caption_position = caption_position if caption_position in {"bottom", "center"} else "bottom"
+    alignment = 5 if caption_position == "center" else 2
+    margin_v = 0 if caption_position == "center" else max(90, round(height * 0.12))
+    side_margin = max(12, round(width * 0.055))
+    font_size = max(12, round(height / 1080 * max(28, min(84, int(font_size)))))
+    wrap_width = max(12, min(34, int((width - 2 * side_margin) / max(1, font_size * 0.55))))
+    bold, italic = CAPTION_FONT_STYLES[font_style]
+    outline = max(1, min(8, int(outline)))
+    shadow = max(0, min(6, int(shadow)))
+    font_family = font_family.replace(",", "")
+    header = [
+        "[Script Info]", "ScriptType: v4.00+", "WrapStyle: 2",
+        f"PlayResX: {width}", f"PlayResY: {height}", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
+        f"Style: Default,{font_family},{font_size},&H00FFFFFF,&H00000000,&HCC000000,&H64000000,{bold},{italic},0,0,100,100,0,0,1,{outline},{shadow},{alignment},{side_margin},{side_margin},{margin_v},1",
+        "", "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
     ]
-    subprocess.run(cmd, check=True)
-    os.remove(silent_path)
-    return out_path
+    events = []
+    for group in _caption_groups(transcript_segments, start_time, end_time, wrap_width=wrap_width):
+        words = group["words"]
+        if not words:
+            plain_text = r"\N".join(_ass_escape(line) for line in group["lines"])
+            events.append(
+                f"Dialogue: 0,{_ass_timestamp(group['start'])},{_ass_timestamp(group['display_end'])},"
+                f"Default,,0,0,0,,{plain_text}"
+            )
+            continue
+        for word_index, word in enumerate(words):
+            event_start = word["start"]
+            event_end = words[word_index + 1]["start"] if word_index + 1 < len(words) else group["display_end"]
+            event_end = min(group["display_end"], max(event_start + 0.04, event_end))
+            if event_end <= event_start:
+                continue
+            phrase = _ass_phrase(group, word_index, highlight)
+            events.append(
+                f"Dialogue: 0,{_ass_timestamp(event_start)},{_ass_timestamp(event_end)},"
+                f"Default,,0,0,0,,{phrase}"
+            )
+    ass_path = os.path.splitext(out_path)[0] + ".ass"
+    with open(ass_path, "w", encoding="utf-8-sig", newline="\n") as f:
+        f.write("\n".join(header + events) + "\n")
+    return ass_path
+
+
+def probe_video(path: str) -> Dict:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return {}
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    data = json.loads(result.stdout)
+    video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+    audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
+    fmt = data.get("format", {})
+    rate = video.get("avg_frame_rate") or video.get("r_frame_rate") or "0/1"
+    try:
+        n, d = rate.split("/")
+        fps = float(n) / float(d)
+    except (ValueError, ZeroDivisionError):
+        fps = 0.0
+    return {
+        "width": int(video.get("width") or 0), "height": int(video.get("height") or 0),
+        "video_codec": video.get("codec_name", "unknown"), "audio_codec": audio.get("codec_name"),
+        "fps": round(fps, 3), "video_bitrate": int(video.get("bit_rate") or 0),
+        "duration": float(fmt.get("duration") or video.get("duration") or 0),
+        "size": int(fmt.get("size") or os.path.getsize(path)),
+        "bitrate": int(fmt.get("bit_rate") or 0),
+    }
+
+
+def _crop_dimensions(width: int, height: int, aspect_ratio: str) -> tuple[int, int]:
+    ratio = _ratio(aspect_ratio)
+    if ratio <= 0 or width <= 0 or height <= 0:
+        raise RuntimeError("Cannot frame this video: source dimensions are unavailable.")
+    if ratio < width / height:
+        crop_h = height - (height % 2)
+        crop_w = int(round(crop_h * ratio / 2) * 2)
+    else:
+        crop_w = width - (width % 2)
+        crop_h = int(round(crop_w / ratio / 2) * 2)
+    return max(2, crop_w - crop_w % 2), max(2, crop_h - crop_h % 2)
+
+
+def _run_ffmpeg(
+    cmd: List[str], duration: float, *, cancel_event=None,
+    progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
+) -> None:
+    # -nostdin is still present as defense in depth; stdout carries only FFmpeg's
+    # machine-readable progress records so a long render can also be cancelled.
+    process = subprocess.Popen(
+        cmd + ["-progress", "pipe:1", "-nostats"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+    )
+    last_error: List[str] = []
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            if cancel_event is not None and cancel_event.is_set():
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                raise CancelledError("Job cancelled during video rendering.")
+            line = line.strip()
+            if line.startswith("out_time_ms=") and duration > 0 and progress_callback:
+                try:
+                    elapsed = int(line.split("=", 1)[1]) / 1_000_000
+                    progress_callback(min(99.0, elapsed / duration * 100), "Rendering video")
+                except ValueError:
+                    pass
+            elif line and not line.startswith(("frame=", "fps=", "bitrate=", "speed=", "progress=")):
+                last_error.append(line)
+                del last_error[:-8]
+        return_code = process.wait()
+        if return_code:
+            raise RuntimeError("FFmpeg could not render this clip. " + " ".join(last_error[-4:]))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if process.stdout:
+            process.stdout.close()
 
 
 def crop_clip_local(
-    source_path: str,
-    start_time: float,
-    end_time: float,
-    aspect_ratio: str,
-    out_path: str,
+    source_path: str, start_time: float, end_time: float, aspect_ratio: str,
+    out_path: str, transcript_segments: Optional[List[Dict]] = None,
+    captions: bool = False, framing: str = "auto", cancel_event=None,
+    caption_position: str = "bottom",
+    caption_highlight_color: str = "yellow",
+    caption_font_size: int = 52,
+    caption_font_family: str = "Arial",
+    caption_font_style: str = "bold",
+    caption_outline: int = 3,
+    caption_shadow: int = 1,
+    vision_fn=None,
+    framing_callback: Optional[Callable[[Dict], None]] = None,
+    progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
 ) -> str:
-    """Cut + reframe one highlight, returning the local mp4 path."""
-    cut_path = out_path + ".cut.mp4"
+    source_path = os.path.abspath(os.path.expanduser(source_path))
+    out_path = os.path.abspath(os.path.expanduser(out_path))
+    source = probe_video(source_path)
+    crop_w, crop_h = _crop_dimensions(source["width"], source["height"], aspect_ratio)
+    framing = framing if framing in {"auto", "left", "center", "right"} else "auto"
+    if framing == "auto":
+        reframe = estimate_subject_crop(source_path, start_time, end_time, source["width"], crop_w, vision_fn)
+        crop_x = reframe["x_expression"]
+    else:
+        reframe = {"method": f"manual {framing}", "warning": "", "tracked_subjects": 0}
+        crop_x = {"left": "0", "center": "(iw-ow)/2", "right": "iw-ow"}[framing]
+    if framing_callback:
+        framing_callback(reframe)
+    # FFmpeg re-evaluates crop x/y per frame; `eval=frame` is not a crop option
+    # in several Windows builds and would make all automatic renders fail.
+    filters = [f"crop={crop_w}:{crop_h}:{crop_x}:0"]
+    subtitle_paths = []
+    if captions and transcript_segments is not None:
+        subtitle_paths.append(
+            _write_clip_captions(transcript_segments, start_time, end_time, out_path)
+        )
+        styled_subtitles = _write_clip_ass_captions(
+            transcript_segments, start_time, end_time, out_path, crop_w, crop_h,
+            caption_position=caption_position, highlight_color=caption_highlight_color,
+            font_size=caption_font_size, font_family=caption_font_family, font_style=caption_font_style,
+            outline=caption_outline, shadow=caption_shadow,
+        )
+        subtitle_paths.append(styled_subtitles)
+        escaped = os.path.abspath(styled_subtitles).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+        font_file = find_caption_font_file(caption_font_family)
+        if font_file is None:
+            raise ValueError(f"The selected caption font '{caption_font_family}' is not installed.")
+        font_dir = str(font_file.parent).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+        filters.append(f"subtitles='{escaped}':fontsdir='{font_dir}'")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg was not found. Install it and reopen the app.")
+    duration = end_time - start_time
+    cmd = [
+        ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{start_time:.3f}", "-i", source_path, "-t", f"{duration:.3f}",
+        "-vf", ",".join(filters), "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-map", "0:v:0",
+        "-map", "0:a:0?", "-movflags", "+faststart", out_path,
+    ]
     try:
-        _cut_subclip(source_path, start_time, end_time, cut_path)
-        _reframe_vertical(cut_path, out_path, aspect_ratio)
-    finally:
-        if os.path.exists(cut_path):
-            os.remove(cut_path)
+        _run_ffmpeg(cmd, duration, cancel_event=cancel_event, progress_callback=progress_callback)
+    except Exception:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        for subtitle_path in subtitle_paths:
+            if os.path.exists(subtitle_path):
+                os.remove(subtitle_path)
+        raise
+    if not os.path.exists(out_path) or os.path.getsize(out_path) < 1024:
+        raise RuntimeError("FFmpeg did not produce a usable video file.")
     return out_path
 
 
 def crop_highlights_local(
-    source_path: str,
-    highlights: List[Dict],
-    aspect_ratio: str = "9:16",
-    out_dir: Optional[str] = None,
+    source_path: str, highlights: List[Dict], aspect_ratio: str = "9:16",
+    out_dir: Optional[str] = None, transcript_segments: Optional[List[Dict]] = None,
+    captions: bool = False, framing: str = "auto", cancel_event=None,
+    caption_position: str = "bottom",
+    caption_highlight_color: str = "yellow",
+    caption_font_size: int = 52,
+    caption_font_family: str = "Arial",
+    caption_font_style: str = "bold",
+    caption_outline: int = 3,
+    caption_shadow: int = 1,
+    vision_fn=None,
+    progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
 ) -> List[Dict]:
     out_dir = os.path.abspath(os.path.expanduser(out_dir or LOCAL_OUTPUT_DIR))
     os.makedirs(out_dir, exist_ok=True)
+    run_name = "clips_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir = os.path.join(out_dir, run_name)
+    suffix = 1
+    while os.path.exists(run_dir):
+        run_dir = os.path.join(out_dir, f"{run_name}_{suffix}")
+        suffix += 1
+    os.makedirs(run_dir)
     results: List[Dict] = []
-    for i, h in enumerate(highlights, 1):
-        out_path = os.path.join(out_dir, f"short_{i:02d}.mp4")
-        print(f"[clip/local] {i}/{len(highlights)}: {h.get('title', '(untitled)')}", flush=True)
+    count = len(highlights)
+    for index, highlight in enumerate(highlights, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Job cancelled before the next clip.")
+        out_path = os.path.join(run_dir, f"short_{index:02d}.mp4")
+        title = str(highlight.get("title", "Untitled"))
+        print(f"[clip/local] {index}/{count}: {title}", flush=True)
+        def clip_progress(percent, message, _index=index):
+            total_percent = ((_index - 1) + (percent or 0) / 100) / max(1, count) * 100
+            if progress_callback:
+                progress_callback(total_percent, _index, count, message)
         try:
+            render_info = {}
             crop_clip_local(
-                source_path,
-                float(h["start_time"]),
-                float(h["end_time"]),
-                aspect_ratio,
-                out_path,
+                source_path, float(highlight["start_time"]), float(highlight["end_time"]),
+                aspect_ratio, out_path, transcript_segments=transcript_segments,
+                captions=captions, framing=framing, cancel_event=cancel_event,
+                caption_position=caption_position,
+                caption_highlight_color=caption_highlight_color,
+                caption_font_size=caption_font_size,
+                caption_font_family=caption_font_family,
+                caption_font_style=caption_font_style,
+                caption_outline=caption_outline,
+                caption_shadow=caption_shadow,
+                vision_fn=vision_fn,
+                framing_callback=lambda info: render_info.update(info),
+                progress_callback=clip_progress,
             )
-            results.append({**h, "clip_url": out_path})
-        except Exception as e:
-            print(f"[clip/local] {i} failed: {e}", flush=True)
-            results.append({**h, "clip_url": None, "error": str(e)})
+            result = {**highlight, "clip_url": out_path, "video_info": probe_video(out_path),
+                      "framing_info": render_info}
+            caption_path = os.path.splitext(out_path)[0] + ".srt"
+            if captions and os.path.exists(caption_path):
+                result["captions_path"] = caption_path
+            styled_captions_path = os.path.splitext(out_path)[0] + ".ass"
+            if captions and os.path.exists(styled_captions_path):
+                result["styled_captions_path"] = styled_captions_path
+            results.append(result)
+        except CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[clip/local] {index} failed: {exc}", flush=True)
+            results.append({**highlight, "clip_url": None, "framing_info": render_info, "error": str(exc)})
     return results

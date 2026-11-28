@@ -3,19 +3,33 @@
 Reads a local media file and returns the same shape the highlight generator
 expects: {duration, segments[start, end, text]}.
 """
+import json
 import os
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from ..config import LOCAL_OUTPUT_DIR, LOCAL_WHISPER_DEVICE, LOCAL_WHISPER_MODEL
 
 
-def _transcript_cache_path(media_path: str) -> Path:
+def _transcript_cache_path(media_path: str, cache_dir: Optional[str] = None) -> Path:
     """Return the .srt cache path for a media file."""
-    cache_dir = Path(LOCAL_OUTPUT_DIR)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / (Path(media_path).stem + ".srt")
+    cache_root = Path(cache_dir or LOCAL_OUTPUT_DIR)
+    cache_root.mkdir(parents=True, exist_ok=True)
+    stem = Path(media_path).stem
+    # Resolution-specific download filenames share the transcript cached for
+    # the same YouTube ID; audio content does not change with video quality.
+    stem = re.sub(r"_\d+p$", "", stem)
+    return cache_root / (stem + ".srt")
+
+
+def _word_transcript_cache_path(media_path: str, cache_dir: Optional[str] = None) -> Path:
+    """Return the richer JSON cache that preserves word-level timings."""
+    cache_root = Path(cache_dir or LOCAL_OUTPUT_DIR)
+    cache_root.mkdir(parents=True, exist_ok=True)
+    stem = Path(media_path).stem
+    stem = re.sub(r"_\d+p$", "", stem)
+    return cache_root / (stem + ".transcript.json")
 
 
 def _format_srt_timestamp(seconds: float) -> str:
@@ -37,8 +51,8 @@ def _parse_srt_timestamp(value: str) -> float:
     return hours * 3600 + minutes * 60 + seconds + (millis / 1000.0)
 
 
-def _write_srt_cache(media_path: str, transcript: Dict) -> Path:
-    cache_path = _transcript_cache_path(media_path)
+def _write_srt_cache(media_path: str, transcript: Dict, cache_dir: Optional[str] = None) -> Path:
+    cache_path = _transcript_cache_path(media_path, cache_dir=cache_dir)
     lines = []
     for idx, segment in enumerate(transcript.get("segments", []), start=1):
         start = _format_srt_timestamp(float(segment["start"]))
@@ -81,6 +95,19 @@ def _load_srt_cache(cache_path: Path) -> Dict:
     return {"duration": duration, "segments": segments}
 
 
+def _load_word_transcript_cache(cache_path: Path) -> Dict:
+    value = json.loads(cache_path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("segments"), list):
+        raise ValueError("Invalid transcript cache")
+    return value
+
+
+def _has_word_timing_cache(transcript: Dict) -> bool:
+    if transcript.get("word_timestamps_requested"):
+        return True
+    return any(segment.get("words") for segment in transcript.get("segments", []))
+
+
 def _resolve_device() -> str:
     if LOCAL_WHISPER_DEVICE != "auto":
         return LOCAL_WHISPER_DEVICE
@@ -95,14 +122,43 @@ def _resolve_device() -> str:
     return "cpu"
 
 
-def transcribe_local(media_path: str, language: Optional[str] = None) -> Dict:
-    """Run faster-whisper on a local file path, caching the result as .srt."""
-    cache_path = _transcript_cache_path(media_path)
-    if cache_path.exists():
+def transcribe_local(
+    media_path: str, language: Optional[str] = None,
+    progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
+    cancel_event=None,
+    cache_dir: Optional[str] = None,
+) -> Dict:
+    """Run faster-whisper and cache both readable SRT and word-timed JSON."""
+    cache_path = _transcript_cache_path(media_path, cache_dir=cache_dir)
+    word_cache_path = _word_transcript_cache_path(media_path, cache_dir=cache_dir)
+    if cache_path.exists() or word_cache_path.exists():
         source_mtime = os.path.getmtime(media_path)
-        cache_mtime = cache_path.stat().st_mtime
-        if cache_mtime >= source_mtime:
-            print(f"[transcribe/local] reusing cached transcript: {cache_path}", flush=True)
+        source_stem = Path(media_path).stem
+        is_resolution_variant = bool(re.match(r"source_.+_\d+p$", source_stem))
+        same_transcript_source = cache_path.stem == re.sub(r"_\d+p$", "", source_stem)
+        cached_paths = [path for path in (cache_path, word_cache_path) if path.exists()]
+        cache_mtime = max((path.stat().st_mtime for path in cached_paths), default=0.0)
+        cache_is_current = same_transcript_source and (
+            cache_mtime >= source_mtime or is_resolution_variant
+        )
+        if cache_is_current and word_cache_path.exists():
+            try:
+                cached = _load_word_transcript_cache(word_cache_path)
+            except (OSError, ValueError, json.JSONDecodeError):
+                cached = {"duration": 0.0, "segments": []}
+            if cached["segments"] and cached["duration"] > 0 and _has_word_timing_cache(cached):
+                print(f"[transcribe/local] reusing word-timed transcript: {word_cache_path}", flush=True)
+                if progress_callback:
+                    progress_callback(100.0, "Reused word-timed transcript")
+                print(
+                    f"[transcribe/local] {len(cached['segments'])} cached segments, "
+                    f"{cached['duration']:.0f}s of audio",
+                    flush=True,
+                )
+                return cached
+
+        if cache_is_current and cache_path.exists():
+            print(f"[transcribe/local] checking cached transcript: {cache_path}", flush=True)
             cached = _load_srt_cache(cache_path)
             # Treat empty cache as invalid (likely from a failed/partial run) — delete and re-transcribe
             if not cached["segments"] or cached["duration"] <= 0.0:
@@ -110,11 +166,10 @@ def transcribe_local(media_path: str, language: Optional[str] = None) -> Dict:
                 cache_path.unlink(missing_ok=True)
             else:
                 print(
-                    f"[transcribe/local] {len(cached['segments'])} cached segments, "
-                    f"{cached['duration']:.0f}s of audio",
+                    "[transcribe/local] old cache has phrase timings only; "
+                    "refreshing once to get word timings",
                     flush=True,
                 )
-                return cached
 
     try:
         from faster_whisper import WhisperModel  # type: ignore
@@ -137,6 +192,7 @@ def transcribe_local(media_path: str, language: Optional[str] = None) -> Dict:
         "language": language,
         "beam_size": 5,
         "condition_on_previous_text": False,
+        "word_timestamps": True,
     }
     if LOCAL_WHISPER_VAD_FILTER:
         transcribe_kwargs["vad_filter"] = True
@@ -148,15 +204,38 @@ def transcribe_local(media_path: str, language: Optional[str] = None) -> Dict:
 
     segments = []
     for s in segments_iter:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Job cancelled during transcription.")
+        words = []
+        for word in getattr(s, "words", None) or []:
+            word_text = str(getattr(word, "word", "") or "")
+            if not word_text.strip():
+                continue
+            words.append({
+                "start": float(word.start),
+                "end": float(word.end),
+                "word": word_text,
+            })
         segments.append({
             "start": float(s.start),
             "end": float(s.end),
             "text": (s.text or "").strip(),
+            "words": words,
         })
+        if progress_callback and getattr(info, "duration", 0):
+            progress_callback(
+                min(99.0, float(s.end) / float(info.duration) * 100),
+                f"Transcribed through {float(s.end) / 60:.1f} minutes",
+            )
 
     duration = float(getattr(info, "duration", 0.0)) or (segments[-1]["end"] if segments else 0.0)
     print(f"[transcribe/local] {len(segments)} segments, {duration:.0f}s of audio", flush=True)
-    transcript = {"duration": duration, "segments": segments}
-    cache_path = _write_srt_cache(media_path, transcript)
-    print(f"[transcribe/local] wrote cache: {cache_path}", flush=True)
+    transcript = {"duration": duration, "segments": segments, "word_timestamps_requested": True}
+    _write_srt_cache(media_path, transcript, cache_dir=cache_dir)
+    temp_cache_path = word_cache_path.with_name(word_cache_path.name + ".tmp")
+    temp_cache_path.write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
+    temp_cache_path.replace(word_cache_path)
+    print(f"[transcribe/local] wrote word-timed cache: {word_cache_path}", flush=True)
+    if progress_callback:
+        progress_callback(100.0, f"Word-timed transcript ready ({len(segments)} speech segments)")
     return transcript
