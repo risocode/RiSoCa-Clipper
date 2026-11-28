@@ -72,6 +72,8 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": True,
                     "format": "json",
+                    # Qwen3 can spend the short JSON response budget on hidden reasoning.
+                    "think": False,
                     "keep_alive": "2m",
                     "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX, "num_predict": 384},
                 },
