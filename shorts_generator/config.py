@@ -71,34 +71,57 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").strip().lower()
 
 def _ollama_base_url() -> str:
     value = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11435").strip().rstrip("/")
+    access_client_id = os.getenv("CF_ACCESS_CLIENT_ID", "").strip()
+    access_client_secret = os.getenv("CF_ACCESS_CLIENT_SECRET", "").strip()
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
         port = parsed.port
-        is_loopback = bool(host) and (
-            host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
-        )
+        try:
+            is_loopback = bool(host) and (
+                host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
+            )
+        except ValueError:
+            is_loopback = False
     except ValueError as exc:
-        raise RuntimeError("OLLAMA_BASE_URL must be a valid local HTTP URL.") from exc
+        raise RuntimeError("OLLAMA_BASE_URL must be a valid Ollama URL.") from exc
 
-    if (
-        parsed.scheme.lower() != "http"
-        or not is_loopback
+    common_invalid = (
+        not host
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path not in ("", "/")
         or parsed.query
         or parsed.fragment
-        or port is None
-    ):
+    )
+    local_url = parsed.scheme.lower() == "http" and is_loopback and port is not None
+    cloudflare_url = (
+        parsed.scheme.lower() == "https"
+        and host.lower() == "ollama.risoca.xyz"
+        and port in (None, 443)
+        and bool(access_client_id)
+        and bool(access_client_secret)
+    )
+
+    if common_invalid or not (local_url or cloudflare_url):
         raise RuntimeError(
-            "OLLAMA_BASE_URL must point to a local Ollama server, for example "
-            "http://127.0.0.1:11435."
+            "OLLAMA_BASE_URL must be a loopback HTTP URL or the protected "
+            "https://ollama.risoca.xyz endpoint with both Cloudflare Access service-token values set."
         )
     return value
 
 
 OLLAMA_BASE_URL = _ollama_base_url()
+OLLAMA_HTTP_HEADERS = {}
+if urlsplit(OLLAMA_BASE_URL).hostname == "ollama.risoca.xyz":
+    OLLAMA_HTTP_HEADERS = {
+        key: value
+        for key, value in {
+            "CF-Access-Client-Id": os.getenv("CF_ACCESS_CLIENT_ID", "").strip(),
+            "CF-Access-Client-Secret": os.getenv("CF_ACCESS_CLIENT_SECRET", "").strip(),
+        }.items()
+        if value
+    }
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:32b-q8_0").strip() or "qwen3:32b-q8_0"
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "").strip()
 ensure_ai_layout(

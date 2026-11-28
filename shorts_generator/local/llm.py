@@ -1,4 +1,4 @@
-"""Local LLM backend — Ollama, OpenAI, or Gemini."""
+"""LLM backends — local or Cloudflare-protected Ollama, OpenAI, or Gemini."""
 import base64
 import json
 import queue
@@ -11,6 +11,7 @@ from ..config import (
     GEMINI_TIMEOUT_SECONDS,
     LLM_PROVIDER,
     OLLAMA_BASE_URL,
+    OLLAMA_HTTP_HEADERS,
     OLLAMA_MODEL,
     OLLAMA_NUM_CTX,
     OLLAMA_TIMEOUT_SECONDS,
@@ -22,15 +23,15 @@ from ..config import (
 
 
 def check_ollama(model: str = None) -> None:
-    """Fail early with a useful message if the configured local model is unavailable."""
+    """Fail early with a useful message if the configured Ollama model is unavailable."""
     try:
-        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
+        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", headers=OLLAMA_HTTP_HEADERS, timeout=5)
         response.raise_for_status()
         payload = response.json()
     except requests.RequestException as exc:
         raise RuntimeError(
-            f"Cannot reach Ollama at {OLLAMA_BASE_URL}. Start the Clipper server with "
-            "AI\\Scripts\\start-server.ps1, then retry."
+            f"Cannot reach Ollama at {OLLAMA_BASE_URL}. Check that the configured "
+            "local endpoint or protected Cloudflare Tunnel is running, then retry."
         ) from exc
     except ValueError as exc:
         raise RuntimeError(f"Ollama at {OLLAMA_BASE_URL} returned invalid model data.") from exc
@@ -45,7 +46,7 @@ def check_ollama(model: str = None) -> None:
         raise RuntimeError(
             f"Model {selected_model!r} is not available from {OLLAMA_BASE_URL}. "
             f"Available models: {', '.join(sorted(x for x in available if x)) or '(none)'}. "
-            "Start the Clipper Ollama server with .\\AI\\Scripts\\start-server.ps1 and choose an installed model."
+            "Choose a model installed on the configured Ollama server."
         )
 
 
@@ -70,6 +71,7 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
                     "keep_alive": "2m",
                     "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX, "num_predict": 384},
                 },
+                headers=OLLAMA_HTTP_HEADERS,
                 timeout=(5, OLLAMA_TIMEOUT_SECONDS),
                 stream=True,
             )
@@ -143,8 +145,12 @@ def call_ollama_vision(prompt: str, images: list[bytes], model: str = None) -> s
         "options": {"temperature": 0.1, "num_ctx": min(OLLAMA_NUM_CTX, 8192), "num_predict": 1024},
     }
     try:
-        response = requests.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload,
-                                 timeout=(5, OLLAMA_TIMEOUT_SECONDS))
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json=payload,
+            headers=OLLAMA_HTTP_HEADERS,
+            timeout=(5, OLLAMA_TIMEOUT_SECONDS),
+        )
         response.raise_for_status()
         result = response.json()
     except requests.Timeout as exc:

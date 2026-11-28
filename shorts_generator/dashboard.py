@@ -20,7 +20,7 @@ import requests
 
 from .config import (
     CLIP_OUTPUT_DIR, GEMINI_API_KEY, GEMINI_MODEL, LLM_PROVIDER, LOCAL_OUTPUT_DIR,
-    OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_VISION_MODEL, OPENAI_API_KEY, OPENAI_MODEL,
+    OLLAMA_BASE_URL, OLLAMA_HTTP_HEADERS, OLLAMA_MODEL, OLLAMA_VISION_MODEL, OPENAI_API_KEY, OPENAI_MODEL,
     require_gemini_key, require_openai_key,
 )
 from .ai_resources import (
@@ -178,7 +178,7 @@ def _ollama_status() -> dict:
               "vision_available": False, "server_url": OLLAMA_BASE_URL,
               "executable": str(OLLAMA_EXECUTABLE), "models_directory": str(OLLAMA_MODELS_DIR)}
     try:
-        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2)
+        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", headers=OLLAMA_HTTP_HEADERS, timeout=12)
         response.raise_for_status()
         raw_models = [item for item in response.json().get("models", []) if isinstance(item, dict)]
         names = [str(item.get("name") or item.get("model") or "") for item in raw_models]
@@ -200,7 +200,7 @@ def _ollama_status() -> dict:
                   if vision_model else "Optional local vision model is not configured.")
         )
         try:
-            ps_response = requests.get(f"{OLLAMA_BASE_URL}/api/ps", timeout=2)
+            ps_response = requests.get(f"{OLLAMA_BASE_URL}/api/ps", headers=OLLAMA_HTTP_HEADERS, timeout=5)
             ps_response.raise_for_status()
             result["loaded_models"] = [{
                 "name": str(item.get("name") or item.get("model") or ""),
@@ -211,7 +211,7 @@ def _ollama_status() -> dict:
         except (requests.RequestException, ValueError, TypeError):
             result["loaded_models"] = []
         try:
-            version_response = requests.get(f"{OLLAMA_BASE_URL}/api/version", timeout=2)
+            version_response = requests.get(f"{OLLAMA_BASE_URL}/api/version", headers=OLLAMA_HTTP_HEADERS, timeout=5)
             version_response.raise_for_status()
             result["version"] = str(version_response.json().get("version") or "Unknown")
         except (requests.RequestException, ValueError, TypeError):
@@ -219,7 +219,7 @@ def _ollama_status() -> dict:
         result["message"] = "Ollama is ready." if text_models else "Ollama is running, but no text models are installed on the configured server."
         save_model_inventory(inventory, result["loaded_models"], result["version"])
     except (requests.RequestException, ValueError):
-        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check that the RunPod SSH tunnel is open."
+        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check the RunPod pod and its protected Cloudflare Tunnel."
     return result
 
 

@@ -128,16 +128,15 @@ Don't want to self-host? The [AI Clipping API](https://muapi.ai/playground/ai-cl
 
 ### Local Clipper with RunPod Ollama (Windows)
 
-The current Windows app runs its download, transcription, and FFmpeg pipeline on this PC. Its Ollama calls can go to the RunPod L40S through an SSH port forward, so model weights stay on RunPod. The dashboard launcher no longer starts a local Ollama server.
+The Windows app runs downloading, transcription, and FFmpeg locally. Ollama model requests go to the RunPod GPU through a Cloudflare Tunnel and a Cloudflare Access Service Auth policy. This keeps the model on RunPod and the HTTP endpoint private behind Access. The SSH command shown in the RunPod console can manage the pod, but its SSH proxy does not support this app's port-forwarding connection.
 
-1. Copy `.env.example` to `.env` and fill in the RunPod SSH host and key path.
-2. In a PowerShell window, open the tunnel (replace the host with the SSH host shown by RunPod):
+1. In Cloudflare Zero Trust, create a Tunnel named `risoca-runpod-ollama` and install/run its connector on the RunPod pod. Keep the tunnel token private.
+2. Add a published application route with hostname `ollama.risoca.xyz` and service URL `http://localhost:11434`.
+3. Create a self-hosted Access application for `ollama.risoca.xyz`, then add a **Service Auth** policy that allows a dedicated service token. Do not add a public Allow policy.
+4. Create a Cloudflare Access Service Token. Copy its Client ID and Client Secret into `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in the local `.env`; never commit `.env` or paste these values into chat.
+5. Set `OLLAMA_BASE_URL=https://ollama.risoca.xyz` and select model names already installed on RunPod. In another PowerShell window, run `Start-Dashboard.ps1`.
 
-       ssh -N -L 11435:127.0.0.1:11434 -p 22 root@YOUR_RUNPOD_SSH_HOST
-
-   Keep that window open. If RunPod specifies a different SSH port or username, use those values.
-3. Set `OLLAMA_BASE_URL=http://127.0.0.1:11435` and select model names already installed on the RunPod Ollama server.
-4. In another PowerShell window, run `Start-Dashboard.ps1`.
+Cloudflare Tunnel maps the public hostname to a service listening on the pod, while Access service-token headers authenticate the Clipper's HTTP requests. See [Cloudflare Tunnel setup](https://developers.cloudflare.com/tunnel/get-started/) and [Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
 
 Do not run `AI\Scripts\start-server.ps1` for this setup; it starts a local Ollama process. Completed clips can also be copied to a private Cloudflare R2 bucket. Set `R2_AUTO_UPLOAD=true` after configuring the bucket and S3 API credentials in `.env`. The dashboard then shows a short-lived Cloudflare download link for each uploaded clip; the local MP4 remains available if an upload fails. Check the R2 credentials with `.venv-$env:COMPUTERNAME\Scripts\python.exe -m shorts_generator.r2_storage` (read-only bucket listing). The project still has no RunPod job worker; downloader and FFmpeg processing currently run on this Windows PC. The dashboard remains local at `http://127.0.0.1:8765`.
 
