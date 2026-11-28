@@ -21,12 +21,15 @@ if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     }
 }
 
+$RequirementsFile = Join-Path $ProjectRoot 'requirements-local.txt'
 $SetupMarker = Join-Path $EnvironmentRoot '.clipper-dependencies-installed'
-if (-not (Test-Path -LiteralPath $SetupMarker -PathType Leaf)) {
-    Write-Host "Preparing Python packages for $env:COMPUTERNAME. This happens once per computer."
-    & $Python -m pip install -r (Join-Path $ProjectRoot 'requirements-local.txt')
+$RequirementsHash = (Get-FileHash -LiteralPath $RequirementsFile -Algorithm SHA256).Hash
+$InstalledHash = if (Test-Path -LiteralPath $SetupMarker -PathType Leaf) { (Get-Content -LiteralPath $SetupMarker -Raw).Trim() } else { '' }
+if ($InstalledHash -ne $RequirementsHash) {
+    Write-Host "Preparing Python packages for $env:COMPUTERNAME. This runs when dependencies change."
+    & $Python -m pip install -r $RequirementsFile
     if ($LASTEXITCODE -ne 0) { throw 'Python package setup failed. Check the network connection and try again.' }
-    Set-Content -LiteralPath $SetupMarker -Value 'installed' -Encoding ASCII
+    Set-Content -LiteralPath $SetupMarker -Value $RequirementsHash -Encoding ASCII
 }
 Set-Location -LiteralPath $ProjectRoot
 

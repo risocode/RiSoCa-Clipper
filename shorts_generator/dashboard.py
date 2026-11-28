@@ -37,6 +37,7 @@ from .local.clipper import (
     crop_clip_local, find_caption_font_file, probe_video,
 )
 from .upload_metadata import build_upload_metadata
+from .r2_storage import presigned_download_url, upload_clip, upload_enabled
 from .url_validation import validate_youtube_url
 
 
@@ -135,6 +136,7 @@ PROGRESS_RANGES = {
     "analyzing_video": (35.0, 55.0),
     "finding_highlights": (55.0, 80.0),
     "rendering": (80.0, 99.0),
+    "uploading": (99.0, 99.8),
     "complete": (100.0, 100.0),
 }
 
@@ -312,10 +314,29 @@ def _job_vision_function(options: dict):
 
 
 def _redact_secrets(message: str) -> str:
-    for secret in (GEMINI_API_KEY, OPENAI_API_KEY):
+    for name in (
+        "MUAPI_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+        "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "CLIPPER_WORKER_TOKEN",
+        "CLIPPER_API_TOKEN", "CLIPPER_LOCAL_COMPANION_TOKEN",
+    ):
+        secret = os.getenv(name, "").strip()
         if secret:
             message = message.replace(secret, "[redacted]")
     return message
+
+
+def _copy_clip_to_r2(job: dict, clip: dict, clip_number: int) -> bool:
+    """Best-effort private upload; never make the local clip depend on R2."""
+    try:
+        clip["r2_object_key"] = upload_clip(clip["clip_url"], job["id"], clip_number)
+        return True
+    except Exception as exc:
+        clip.pop("r2_object_key", None)
+        append_ai_log(
+            time.strftime("%Y-%m-%d %H:%M:%S"), "r2-upload",
+            f"Clip {clip_number} upload failed ({type(exc).__name__}); local clip was kept.",
+        )
+        return False
 
 
 def _clip_records(job: dict) -> list[dict]:
@@ -350,6 +371,7 @@ def _clip_records(job: dict) -> list[dict]:
             "accepted": bool(upload.get("accepted", True)),
             "source_index": source_index,
             "url": f"/api/jobs/{job['id']}/clips/{source_index}/video",
+            "r2_download_url": f"/api/jobs/{job['id']}/clips/{source_index}/r2-download" if clip.get("r2_object_key") else None,
             "srt_url": f"/api/jobs/{job['id']}/clips/{source_index}/srt" if clip.get("captions_path") else None,
             "ass_url": f"/api/jobs/{job['id']}/clips/{source_index}/ass" if clip.get("styled_captions_path") else None,
             "upload": upload,
@@ -738,6 +760,24 @@ def _run_job(job: dict) -> None:
                 clip,
                 job["options"]["aspect_ratio"],
             )
+        if upload_enabled():
+            _event(job, "uploading", 0, "Copying finished clips to your private Cloudflare R2 bucket")
+            uploaded = 0
+            failures = 0
+            for index, clip in enumerate(successful, start=1):
+                if _copy_clip_to_r2(job, clip, index):
+                    uploaded += 1
+                else:
+                    failures += 1
+                _event(
+                    job, "uploading", round(index * 100 / len(successful)),
+                    f"Uploaded {uploaded} of {len(successful)} clips to Cloudflare R2",
+                )
+            if failures:
+                job["metadata_error"] = (
+                    f"{uploaded} of {len(successful)} clips were copied to Cloudflare R2. "
+                    f"{failures} upload(s) failed; every local clip remains available. Check the R2 settings and dashboard log."
+                )
         folder = Path(successful[0]["clip_url"]).parent.resolve()
         with LOCK:
             job["result"] = result
@@ -925,6 +965,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if match:
             self._serve_upload_package(match.group(1))
             return
+        match = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/clips/(\d+)/r2-download", route)
+        if match:
+            self._redirect_r2_download(match.group(1), int(match.group(2)))
+            return
         match = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/clips/(\d+)/(video|srt|ass)", route)
         if match:
             self._serve_clip(match.group(1), int(match.group(2)), match.group(3))
@@ -969,6 +1013,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "Upload package has not been saved yet."})
             return
         self._send(200, path.read_bytes(), "application/json; charset=utf-8")
+
+    def _redirect_r2_download(self, job_id: str, index: int) -> None:
+        _restore_history_job(job_id)
+        with LOCK:
+            job = JOBS.get(job_id)
+            clips = job.get("result", {}).get("shorts", []) if job else []
+            clip = clips[index] if 0 <= index < len(clips) else None
+            object_key = clip.get("r2_object_key") if clip else None
+        if not job or not object_key:
+            self._json(404, {"error": "This clip has no Cloudflare copy."})
+            return
+        try:
+            download_url = presigned_download_url(object_key)
+        except Exception:
+            self._json(503, {"error": "Could not create a Cloudflare download link. Check R2 settings and try again."})
+            return
+        self.send_response(302)
+        self.send_header("Location", download_url)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_HEAD(self):
         if not self._allowed_local_request():
@@ -1297,6 +1362,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 ass = new_path.with_suffix(".ass")
                 updated["captions_path"] = str(srt) if srt.is_file() else None
                 updated["styled_captions_path"] = str(ass) if ass.is_file() else None
+            if upload_enabled() and not _copy_clip_to_r2(job, updated, index + 1):
+                job["metadata_error"] = "The edited clip is saved locally, but its Cloudflare copy could not be updated. Check the dashboard log."
             shorts[index] = updated
             _persist_upload_package(job)
             _persist_history_safely(job)
@@ -1365,6 +1432,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             clip["upload_metadata"] = build_upload_metadata(
                 (result.get("transcript") or {}).get("segments", []), clip, options.get("aspect_ratio", "9:16")
             )
+            if upload_enabled() and not _copy_clip_to_r2(job, clip, len(result.get("shorts", [])) + 1):
+                job["metadata_error"] = "The alternative clip is saved locally, but its Cloudflare copy could not be uploaded. Check the dashboard log."
             result.setdefault("shorts", []).append(clip)
             appended_clip = clip
             _persist_upload_package(job)

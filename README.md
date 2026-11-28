@@ -139,7 +139,7 @@ The current Windows app runs its download, transcription, and FFmpeg pipeline on
 3. Set `OLLAMA_BASE_URL=http://127.0.0.1:11435` and select model names already installed on the RunPod Ollama server.
 4. In another PowerShell window, run `Start-Dashboard.ps1`.
 
-Do not run `AI\Scripts\start-server.ps1` for this setup; it starts a local Ollama process. The project currently has no RunPod job worker or Cloudflare R2 transfer implementation. The worker and storage variables in `.env.example` are reserved configuration placeholders for that future service, not active features. The dashboard remains local at `http://127.0.0.1:8765`.
+Do not run `AI\Scripts\start-server.ps1` for this setup; it starts a local Ollama process. Completed clips can also be copied to a private Cloudflare R2 bucket. Set `R2_AUTO_UPLOAD=true` after configuring the bucket and S3 API credentials in `.env`. The dashboard then shows a short-lived Cloudflare download link for each uploaded clip; the local MP4 remains available if an upload fails. Check the R2 credentials with `.venv-$env:COMPUTERNAME\Scripts\python.exe -m shorts_generator.r2_storage` (read-only bucket listing). The project still has no RunPod job worker; downloader and FFmpeg processing currently run on this Windows PC. The dashboard remains local at `http://127.0.0.1:8765`.
 
 Run the complete local pipeline on a YouTube URL:
 
