@@ -162,7 +162,7 @@ def download_youtube_local(
             print(f"[download/local] reusing cached download: {cached}", flush=True)
             return cached
 
-    print(f"[download/local] {video_url} @ {fmt}p → {out_dir}/", flush=True)
+    print(f"[download/local] downloading source video at up to {requested_height}p", flush=True)
     latest_download_percent = [0.0]
     def download_hook(data):
         if cancel_event is not None and cancel_event.is_set():

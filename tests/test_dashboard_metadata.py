@@ -4,10 +4,31 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
+import shorts_generator.dashboard as dashboard
 from shorts_generator.dashboard import DashboardHandler, OUTPUT_ROOT, _event
 
 
 class DashboardMetadataTests(unittest.TestCase):
+    def test_existing_clip_rerender_uses_current_saved_framing_and_caption_settings(self):
+        original = dict(dashboard.RENDER_SETTINGS)
+        try:
+            dashboard.RENDER_SETTINGS.update({
+                "framing": "full_blur", "caption_font_family": "Roboto", "captions": False,
+            })
+            old_job_options = {
+                "provider": "ollama", "model": "qwen3:32b-q8_0", "aspect_ratio": "9:16",
+                "framing": "auto", "caption_font_family": "Arial", "captions": True,
+            }
+            options = dashboard._options_with_current_render_settings(old_job_options)
+            self.assertEqual(options["framing"], "full_blur")
+            self.assertEqual(options["caption_font_family"], "Roboto")
+            self.assertFalse(options["captions"])
+            self.assertEqual(options["provider"], "ollama")
+            self.assertEqual(options["aspect_ratio"], "9:16")
+        finally:
+            dashboard.RENDER_SETTINGS.clear()
+            dashboard.RENDER_SETTINGS.update(original)
+
     def test_progress_advances_by_completed_work_and_holds_during_waits(self):
         job = {
             "id": "progress-test",

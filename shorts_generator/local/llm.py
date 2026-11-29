@@ -55,7 +55,7 @@ def check_ollama(model: str = None) -> None:
 
 
 def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
-    """Call the Clipper's local Ollama chat endpoint and request JSON output."""
+    """Call Ollama for JSON, retrying once if a thinking model returns no answer text."""
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("Job cancelled during Ollama highlight analysis.")
 
@@ -63,47 +63,67 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
     shared = {"response": None}
 
     def read_response():
-        response = None
-        try:
-            response = requests.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                json={
-                    "model": model or OLLAMA_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": True,
-                    "format": "json",
-                    # Qwen3 can spend the short JSON response budget on hidden reasoning.
-                    "think": False,
-                    "keep_alive": "2m",
-                    "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX, "num_predict": 384},
-                },
-                timeout=(5, OLLAMA_TIMEOUT_SECONDS),
-                stream=True,
-                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
-            )
-            shared["response"] = response
-            response.raise_for_status()
-            pieces = []
-            for line in response.iter_lines(decode_unicode=True):
-                if not line:
-                    continue
-                if isinstance(line, bytes):
-                    line = line.decode("utf-8")
-                payload = json.loads(line)
-                if payload.get("error"):
-                    raise RuntimeError(str(payload["error"]))
-                content = payload.get("message", {}).get("content")
-                if isinstance(content, str):
-                    pieces.append(content)
-                if payload.get("done"):
-                    result_queue.put(("complete", "".join(pieces)))
+        for attempt in range(2):
+            response = None
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Job cancelled during Ollama highlight analysis.")
+                request_prompt = prompt
+                if attempt:
+                    request_prompt += (
+                        "\n\nOutput retry: follow the task and data-safety rules above, then return "
+                        "the requested non-empty JSON answer only. Do not return analysis or a blank answer."
+                    )
+                response = requests.post(
+                    f"{OLLAMA_BASE_URL}/api/chat",
+                    json={
+                        "model": model or OLLAMA_MODEL,
+                        "messages": [{"role": "user", "content": request_prompt}],
+                        "stream": True,
+                        "format": "json",
+                        "think": False,
+                        "keep_alive": "2m",
+                        "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX,
+                                    "num_predict": 384 if attempt == 0 else 768},
+                    },
+                    timeout=(5, OLLAMA_TIMEOUT_SECONDS),
+                    stream=True,
+                    **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+                )
+                shared["response"] = response
+                response.raise_for_status()
+                pieces = []
+                completed = False
+                for line in response.iter_lines(decode_unicode=True):
+                    if not line:
+                        continue
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8")
+                    payload = json.loads(line)
+                    if payload.get("error"):
+                        raise RuntimeError(str(payload["error"]))
+                    message = payload.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if isinstance(content, str):
+                        pieces.append(content)
+                    if payload.get("done"):
+                        completed = True
+                        break
+                if not completed:
+                    raise RuntimeError("Ollama closed the response before completing it.")
+                answer = "".join(pieces)
+                if answer.strip():
+                    result_queue.put(("complete", answer))
                     return
-            result_queue.put(("error", RuntimeError("Ollama closed the response before completing it.")))
-        except Exception as exc:
-            result_queue.put(("error", exc))
-        finally:
-            if response is not None:
-                response.close()
+                if attempt == 1:
+                    raise RuntimeError("Ollama completed twice without visible answer text.")
+            except Exception as exc:
+                result_queue.put(("error", exc))
+                return
+            finally:
+                if response is not None:
+                    response.close()
+        result_queue.put(("error", RuntimeError("Ollama returned no answer after one retry.")))
 
     worker = threading.Thread(target=read_response, name="ollama-response", daemon=True)
     worker.start()
@@ -118,8 +138,6 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
         except queue.Empty:
             continue
         if kind == "complete":
-            if not value.strip():
-                raise RuntimeError("Ollama returned no message content.")
             return value
         if isinstance(value, requests.Timeout):
             raise RuntimeError(
@@ -127,8 +145,9 @@ def call_ollama_llm(prompt: str, model: str = None, cancel_event=None) -> str:
                 "Try qwen2.5:3b or increase OLLAMA_TIMEOUT_SECONDS."
             ) from value
         if isinstance(value, requests.RequestException):
-            detail = getattr(getattr(value, "response", None), "text", "")
-            raise RuntimeError(f"Ollama request failed: {detail or value}") from value
+            status = getattr(getattr(value, "response", None), "status_code", None)
+            status_text = f" (HTTP {status})" if status else ""
+            raise RuntimeError(f"Ollama request failed{status_text}.") from value
         if isinstance(value, RuntimeError):
             raise value
         raise RuntimeError(f"Ollama request failed: {value}") from value

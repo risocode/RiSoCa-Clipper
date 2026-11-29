@@ -109,17 +109,14 @@ def _has_word_timing_cache(transcript: Dict) -> bool:
 
 
 def _resolve_device() -> str:
+    """Auto-select CUDA only when faster-whisper's CTranslate2 runtime sees it."""
     if LOCAL_WHISPER_DEVICE != "auto":
         return LOCAL_WHISPER_DEVICE
     try:
-        import torch  # type: ignore
-        if torch.cuda.is_available():
-            # Test that CUDA actually works (catches missing cuBLAS/cuDNN libs)
-            torch.zeros(1, device="cuda")
-            return "cuda"
-    except (ImportError, OSError, RuntimeError):
-        pass
-    return "cpu"
+        import ctranslate2  # type: ignore
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        return "cpu"
 
 
 def transcribe_local(

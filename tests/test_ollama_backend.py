@@ -72,6 +72,32 @@ class OllamaBackendTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["options"]["num_predict"], 384)
 
     @patch("shorts_generator.local.llm.requests.post")
+    def test_empty_thinking_response_is_retried_for_visible_json(self, post):
+        empty = Mock()
+        empty.iter_lines.return_value = [json.dumps({
+            "message": {"content": "", "thinking": "private reasoning is not the answer"}, "done": True,
+        })]
+        answer = Mock()
+        answer.iter_lines.return_value = [json.dumps({"message": {"content": "{\"ok\":true}"}, "done": True})]
+        post.side_effect = [empty, answer]
+
+        self.assertEqual(llm.call_ollama_llm("return json"), "{\"ok\":true}")
+        self.assertEqual(post.call_count, 2)
+        retry_payload = post.call_args_list[1].kwargs["json"]
+        self.assertIn("non-empty JSON answer", retry_payload["messages"][0]["content"])
+        self.assertEqual(retry_payload["options"]["num_predict"], 768)
+        self.assertFalse(retry_payload["think"])
+
+    @patch("shorts_generator.local.llm.requests.post")
+    def test_two_empty_ollama_answers_return_a_clear_error(self, post):
+        response = Mock()
+        response.iter_lines.return_value = [json.dumps({"message": {"content": "", "thinking": ""}, "done": True})]
+        post.return_value = response
+        with self.assertRaisesRegex(RuntimeError, "without visible answer text"):
+            llm.call_ollama_llm("return json")
+        self.assertEqual(post.call_count, 2)
+
+    @patch("shorts_generator.local.llm.requests.post")
     def test_vision_model_receives_frames_only_at_local_ollama_endpoint(self, post):
         response = Mock()
         response.json.return_value = {"message": {"content": '{"observations":[]}'} }

@@ -16,6 +16,20 @@ class MuAPIError(RuntimeError):
     pass
 
 
+def describe_payload_shape(value: Any) -> str:
+    """Describe response structure without printing response values or URLs."""
+    if isinstance(value, dict):
+        if not value:
+            return "empty object"
+        fields = sorted(value.items(), key=lambda item: str(item[0]))[:10]
+        summary = ", ".join(f"{key}[{type(item).__name__}]" for key, item in fields)
+        remaining = len(value) - len(fields)
+        return summary + (f", +{remaining} more" if remaining else "")
+    if isinstance(value, list):
+        return f"list[{len(value)}]"
+    return type(value).__name__
+
+
 def _headers() -> Dict[str, str]:
     return {
         "Content-Type": "application/json",
@@ -31,16 +45,19 @@ def submit(endpoint: str, payload: Dict[str, Any], retries: int = 3) -> str:
         try:
             resp = requests.post(url, json=payload, headers=_headers(), timeout=120)
             if resp.status_code >= 400:
-                raise MuAPIError(f"{endpoint} submit failed [{resp.status_code}]: {resp.text}")
+                raise MuAPIError(f"{endpoint} submit failed [{resp.status_code}].")
             data = resp.json()
             request_id = data.get("request_id") or data.get("id")
             if not request_id:
-                raise MuAPIError(f"{endpoint} response had no request_id: {data}")
+                raise MuAPIError(
+                    f"{endpoint} response had no request_id (response shape: {describe_payload_shape(data)})."
+                )
             return str(request_id)
         except (requests.Timeout, requests.ConnectionError) as e:
             last_err = e
             time.sleep(2)
-    raise MuAPIError(f"{endpoint} submit failed after {retries} retries: {last_err}")
+    error_type = type(last_err).__name__ if last_err is not None else "unknown error"
+    raise MuAPIError(f"{endpoint} submit failed after {retries} retries ({error_type}).")
 
 
 def fetch_result(request_id: str, retries: int = 3) -> Dict[str, Any]:
@@ -51,12 +68,13 @@ def fetch_result(request_id: str, retries: int = 3) -> Dict[str, Any]:
         try:
             resp = requests.get(url, headers=_headers(), timeout=90)
             if resp.status_code >= 400:
-                raise MuAPIError(f"poll failed [{resp.status_code}]: {resp.text}")
+                raise MuAPIError(f"poll failed [{resp.status_code}].")
             return resp.json()
         except (requests.Timeout, requests.ConnectionError) as e:
             last_err = e
             time.sleep(2)
-    raise MuAPIError(f"poll failed after {retries} retries: {last_err}")
+    error_type = type(last_err).__name__ if last_err is not None else "unknown error"
+    raise MuAPIError(f"poll failed after {retries} retries ({error_type}).")
 
 
 def poll(
@@ -78,7 +96,9 @@ def poll(
         if status in ("completed", "succeeded", "success"):
             return data
         if status in ("failed", "error"):
-            raise MuAPIError(f"{label or request_id} failed: {data}")
+            raise MuAPIError(
+                f"{label or 'MuAPI job'} failed (response shape: {describe_payload_shape(data)})."
+            )
 
         time.sleep(interval)
 

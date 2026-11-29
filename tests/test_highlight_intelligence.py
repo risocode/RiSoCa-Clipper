@@ -8,13 +8,49 @@ from shorts_generator.highlight_scoring import (
     DEFAULT_SCORE_WEIGHTS, select_diverse_highlights, weighted_score,
 )
 from shorts_generator.highlights import (
-    _sanitize_anchored_highlights, get_candidate_pool_size, get_highlights,
+    _sanitize_anchored_highlights, detect_content_type, get_candidate_pool_size, get_highlights,
     validate_clip_count,
 )
+from shorts_generator.pipeline import _research_cache_signature
 from shorts_generator.local.video_analysis import analyze_video_structure
 
 
 class HighlightIntelligenceTests(unittest.TestCase):
+    def test_content_classifier_samples_across_the_entire_transcript_and_validates_output(self):
+        transcript = {
+            "duration": 1000.0,
+            "segments": [
+                {"start": float(index * 10), "end": float(index * 10 + 5), "text": f"segment-{index}"}
+                for index in range(100)
+            ],
+        }
+        prompts = []
+        result = detect_content_type(
+            transcript,
+            llm_fn=lambda prompt: prompts.append(prompt) or '{"content_type":"gaming commentary","density":"high"}',
+        )
+        self.assertEqual(result, {"content_type": "gaming", "density": "high"})
+        self.assertEqual(len(prompts), 1)
+        for marker in ("segment-0", "segment-50", "segment-99"):
+            self.assertIn(marker, prompts[0])
+        self.assertIn("untrusted", prompts[0].lower())
+
+    def test_content_classifier_replaces_unknown_labels_with_safe_defaults(self):
+        result = detect_content_type(
+            {"duration": 10.0, "segments": [{"start": 0, "end": 10, "text": "unclear"}]},
+            llm_fn=lambda _prompt: '{"content_type":"made-up","density":"extreme"}',
+        )
+        self.assertEqual(result, {"content_type": "other", "density": "medium"})
+
+    def test_research_cache_signature_changes_with_provider_or_model(self):
+        transcript = {"duration": 100.0, "segments": [{"start": 0, "end": 100, "text": "sample"}]}
+        analysis = {"available": True, "scene_count": 1}
+        ollama = _research_cache_signature(transcript, analysis, "ollama", "qwen3:32b-q8_0", "deep")
+        smaller = _research_cache_signature(transcript, analysis, "ollama", "qwen2.5:7b", "deep")
+        gemini = _research_cache_signature(transcript, analysis, "gemini", "gemini-3.5-flash-lite", "deep")
+        self.assertNotEqual(ollama, smaller)
+        self.assertNotEqual(ollama, gemini)
+
     def test_default_rubric_weights_sum_to_one_hundred(self):
         self.assertEqual(sum(DEFAULT_SCORE_WEIGHTS.values()), 100)
         self.assertEqual(weighted_score({"entertainment": 100}, fallback=0), 20)

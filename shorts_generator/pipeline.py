@@ -25,7 +25,7 @@ from .config import (
 from .ai_resources import AI_TEMP_DIR, CACHE_VISION, selected_text_model, selected_vision_model
 from .downloader import download_youtube
 from .highlights import (
-    MIN_CLIP_SECONDS, HighlightProviderError, call_muapi_llm,
+    HIGHLIGHT_PROMPT_VERSION, MIN_CLIP_SECONDS, HighlightProviderError, call_muapi_llm,
     ensure_minimum_clip_duration, get_highlights,
 )
 from .highlight_scoring import select_diverse_highlights
@@ -125,12 +125,15 @@ def _research_cache_signature(transcript: Dict, video_analysis: Dict, provider: 
         packed = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(packed.encode("utf-8")).hexdigest()
 
-    # Detailed telemetry/frame references are added in cache schema 2; keep
-    # this signature stable so older candidate pools survive that enrichment.
+    # Bind cached candidates to the active model and prompt revision so
+    # changing AI choices cannot silently reuse different model output.
     transient_detail_keys = {"warnings", "samples", "audio_samples", "sample_frames", "vision_frame_paths", "vision_frame_times"}
     stable_video_analysis = {key: value for key, value in video_analysis.items() if key not in transient_detail_keys}
     return {
-        "version": 3,
+        "version": 4,
+        "prompt_version": HIGHLIGHT_PROMPT_VERSION,
+        "provider": str(provider or "ollama").strip().lower(),
+        "model": str(model or "").strip(),
         "depth": str(depth or "deep").strip().lower(),
         "transcript_sha256": fingerprint(transcript),
         "video_analysis_sha256": fingerprint(stable_video_analysis),

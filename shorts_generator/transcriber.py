@@ -43,7 +43,10 @@ def _extract_verbose_payload(result: Dict) -> Dict:
     if "segments" in result:
         return result
 
-    raise RuntimeError(f"Could not find Whisper segments in MuAPI response: {result}")
+    raise RuntimeError(
+        "Could not find Whisper segments in MuAPI response "
+        f"(response shape: {muapi.describe_payload_shape(result)})."
+    )
 
 
 def transcribe(media_url: str, language: Optional[str] = None) -> Dict:
@@ -52,7 +55,7 @@ def transcribe(media_url: str, language: Optional[str] = None) -> Dict:
     Returns {duration: float, segments: [{start, end, text}, ...]} so it slots
     straight into the highlight generator.
     """
-    print(f"[transcribe] muapi /openai-whisper on {media_url}", flush=True)
+    print("[transcribe] starting hosted Whisper transcription", flush=True)
     payload = {
         "audio_url": media_url,
         "response_format": "verbose_json",
