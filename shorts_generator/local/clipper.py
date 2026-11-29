@@ -263,7 +263,7 @@ def _write_clip_ass_captions(
     transcript_segments: List[Dict], start_time: float, end_time: float, out_path: str,
     width: int, height: int, caption_position: str = "bottom", highlight_color: str = "yellow",
     font_size: int = 44, font_family: str = "DejaVu Sans", font_style: str = "bold",
-    outline: int = 2, shadow: int = 2,
+    outline: int = 2, shadow: int = 2, caption_margin: int = 34,
 ) -> str:
     if not find_caption_font_file(font_family):
         raise ValueError(f"The selected caption font '{font_family}' is not installed on the rendering server. Choose an available font in Settings.")
@@ -273,7 +273,8 @@ def _write_clip_ass_captions(
     highlight = colors.get(highlight_color, colors["yellow"])
     caption_position = caption_position if caption_position in {"bottom", "center"} else "bottom"
     alignment = 5 if caption_position == "center" else 2
-    margin_v = 0 if caption_position == "center" else max(90, round(height * 0.12))
+    margin_percent = max(8, min(48, int(caption_margin)))
+    margin_v = 0 if caption_position == "center" else max(48, round(height * margin_percent / 100))
     side_margin = max(12, round(width * 0.055))
     font_size = max(12, round(height / 1080 * max(28, min(84, int(font_size)))))
     wrap_width = max(12, min(34, int((width - 2 * side_margin) / max(1, font_size * 0.55))))
@@ -470,6 +471,7 @@ def crop_clip_local(
     caption_font_style: str = "bold",
     caption_outline: int = 2,
     caption_shadow: int = 2,
+    caption_margin: int = 34,
     vision_fn=None,
     framing_callback: Optional[Callable[[Dict], None]] = None,
     progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
@@ -510,7 +512,7 @@ def crop_clip_local(
             transcript_segments, start_time, end_time, out_path, crop_w, crop_h,
             caption_position=caption_position, highlight_color=caption_highlight_color,
             font_size=caption_font_size, font_family=caption_font_family, font_style=caption_font_style,
-            outline=caption_outline, shadow=caption_shadow,
+            outline=caption_outline, shadow=caption_shadow, caption_margin=caption_margin,
         )
         subtitle_paths.append(styled_subtitles)
         escaped = _ffmpeg_escape_path(styled_subtitles)
@@ -595,6 +597,7 @@ def crop_highlights_local(
     caption_font_style: str = "bold",
     caption_outline: int = 2,
     caption_shadow: int = 2,
+    caption_margin: int = 34,
     vision_fn=None,
     progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
     branding_settings: Optional[Dict] = None,
@@ -634,6 +637,7 @@ def crop_highlights_local(
                 caption_font_style=caption_font_style,
                 caption_outline=caption_outline,
                 caption_shadow=caption_shadow,
+                caption_margin=caption_margin,
                 vision_fn=vision_fn,
                 framing_callback=lambda info: render_info.update(info),
                 progress_callback=clip_progress,

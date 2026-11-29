@@ -84,7 +84,7 @@ DEFAULT_RENDER_SETTINGS = {
     "output_dir": str(Path(CLIP_OUTPUT_DIR).resolve()),
     "framing": "full_blur", "caption_position": "bottom", "caption_highlight_color": "yellow",
     "caption_font_size": 44, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-    "caption_outline": 2, "caption_shadow": 2, "captions": True,
+    "caption_outline": 2, "caption_shadow": 2, "caption_margin": 34, "captions": True,
     **DEFAULT_BRANDING_SETTINGS,
 }
 BRANDING_SETTING_KEYS = tuple(DEFAULT_BRANDING_SETTINGS.keys())
@@ -130,6 +130,7 @@ def _load_render_settings() -> dict:
         settings["caption_font_size"] = max(28, min(84, int(settings["caption_font_size"])))
         settings["caption_outline"] = max(1, min(8, int(settings["caption_outline"])))
         settings["caption_shadow"] = max(0, min(6, int(settings["caption_shadow"])))
+        settings["caption_margin"] = max(8, min(48, int(settings.get("caption_margin", 34))))
     except (TypeError, ValueError):
         settings.update(DEFAULT_RENDER_SETTINGS)
     if settings.get("caption_font_family") not in available_caption_fonts():
@@ -144,7 +145,7 @@ RENDER_SETTINGS = _load_render_settings()
 OUTPUT_ROOT = Path(RENDER_SETTINGS["output_dir"]).resolve()
 RENDER_SETTING_KEYS = (
     "framing", "caption_position", "caption_highlight_color", "caption_font_size",
-    "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "captions",
+    "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "caption_margin", "captions",
     *BRANDING_SETTING_KEYS,
 )
 
@@ -778,6 +779,7 @@ def _run_job(job: dict) -> None:
             caption_font_style=job["options"]["caption_font_style"],
             caption_outline=job["options"]["caption_outline"],
             caption_shadow=job["options"]["caption_shadow"],
+            caption_margin=job["options"].get("caption_margin", 34),
             output_root=job["options"]["output_dir"],
             analysis_depth=job["options"].get("analysis_depth", "deep"),
             branding_settings=_branding_settings_from(job["options"]),
@@ -1318,6 +1320,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "caption_font_family": family, "caption_font_style": style,
                 "caption_outline": bounded_int("caption_outline", 2, 1, 8),
                 "caption_shadow": bounded_int("caption_shadow", 2, 0, 6),
+                "caption_margin": bounded_int("caption_margin", 34, 8, 48),
                 "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                 **branding,
             }
@@ -1439,6 +1442,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 caption_font_style=options.get("caption_font_style", "bold"),
                 caption_outline=options.get("caption_outline", 2),
                 caption_shadow=options.get("caption_shadow", 2),
+                caption_margin=options.get("caption_margin", 34),
                 vision_fn=_job_vision_function(options),
                 branding_settings=_branding_settings_from(options),
                 branding_selection=branding,
@@ -1514,6 +1518,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 caption_font_style=options.get("caption_font_style", "bold"),
                 caption_outline=options.get("caption_outline", 2),
                 caption_shadow=options.get("caption_shadow", 2),
+                caption_margin=options.get("caption_margin", 34),
                 vision_fn=_job_vision_function(options),
                 branding_settings=_branding_settings_from(options),
                 branding_selection=branding,
@@ -1608,6 +1613,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                        "caption_highlight_color": caption_highlight_color, "analysis_depth": analysis_depth,
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
+                       "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 34))),
                        "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT))),
                        **branding}
             self._create_job(options)
