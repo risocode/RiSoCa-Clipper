@@ -1,3 +1,4 @@
+import errno
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,34 @@ class PipelineOutputOrganizationTests(unittest.TestCase):
 
             self.assertEqual(folder.name, "Same title (2)")
             self.assertEqual(old_video.read_bytes(), b"keep this old output")
+
+    def test_copies_clips_when_the_output_drive_rejects_rename(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output_root = Path(temp) / "Youtube Clips"
+            work_dir = output_root / ".clipper-working-test"
+            run_dir = work_dir / "clips_20261129_121240"
+            run_dir.mkdir(parents=True)
+            video = run_dir / "short_01.mp4"
+            video.write_bytes(b"finished clip")
+            real_rename = Path.rename
+
+            def reject_cross_device_directory_rename(self, target):
+                if self.is_dir() and self.parent == work_dir:
+                    raise OSError(errno.EXDEV, "Invalid cross-device link", str(self))
+                return real_rename(self, target)
+
+            with patch.object(Path, "rename", reject_cross_device_directory_rename):
+                saved, folder = _organize_final_clips(
+                    [{"clip_url": str(video), "title": "Hey Mom I Just Won You 44", "score": 90,
+                      "start_time": 0, "end_time": 60}],
+                    work_dir,
+                    output_root,
+                )
+
+            final = Path(saved[0]["clip_url"])
+            self.assertEqual(folder, output_root / "Hey Mom I Just Won You 44")
+            self.assertEqual(final.read_bytes(), b"finished clip")
+            self.assertFalse(run_dir.exists())
 
     def test_folder_parts_are_safe_for_windows_names(self):
         self.assertEqual(_safe_folder_part(r"  bad:/\name.  ", "fallback"), "bad name")

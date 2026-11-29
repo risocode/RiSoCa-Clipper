@@ -33,6 +33,14 @@ class UploadMetadataTests(unittest.TestCase):
         self.assertEqual(metadata["selected_thumbnail_hook"], 0)
         self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs")
 
+    def test_ai_hook_title_becomes_the_upload_title(self):
+        clip = dict(self.clip)
+        clip["hook_title"] = "Two Bad Chairs / The Wheel Snapped"
+        metadata = build_upload_metadata(self.segments, clip)
+        self.assertEqual(metadata["title"], "Two Bad Chairs / The Wheel Snapped")
+        self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs / The Wheel Snapped")
+        self.assertEqual(len(metadata["thumbnail_hooks"]), 3)
+
     def test_invalid_model_hooks_fall_back_to_transcript_phrases(self):
         self.clip["thumbnail_hooks"] = ["It Gets Better", "Watch This", "A Big Surprise"]
 

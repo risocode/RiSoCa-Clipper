@@ -138,9 +138,9 @@ a { color: inherit; }
 .settings-panel .advanced-grid { padding-top: 0; }
 .settings-note { display: flex; gap: 12px; margin-top: 17px; padding: 12px 14px; border: 1px solid #4b441b; border-radius: 10px; background: #211d0e; color: #ecd978; font-size: 11px; }
 .settings-note span { color: #c1bb9f; }
-.brand-studio { margin-top: 18px; padding-top: 16px; border-top: 1px solid #234666; }
-.brand-studio h2 { margin: 0 0 6px; font: 700 18px/1.2 'Segoe UI',system-ui,sans-serif; }
-.brand-studio > p { margin: 0 0 14px; color: #a9b8c9; font-size: 12px; }
+.brand-studio { margin-top: 14px; padding-top: 12px; border-top: 1px solid #234666; }
+.brand-studio h2 { margin: 0 0 4px; font: 700 16px/1.2 'Segoe UI',system-ui,sans-serif; }
+.brand-studio > p { margin: 0 0 10px; color: #a9b8c9; font-size: 11px; }
 .brand-toggles { display: flex; flex-wrap: wrap; gap: 12px 18px; margin-bottom: 14px; }
 .brand-preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 .brand-combo { display: grid; gap: 8px; padding: 10px; border: 1px solid #234666; border-radius: 12px; background: #0b1725; }
@@ -150,7 +150,7 @@ a { color: inherit; }
 .brand-phone .brand-top { top: 3%; width: 42%; }
 .brand-phone .brand-bottom { bottom: 14%; width: 78%; }
 .brand-meta { color: #8fa0b4; font-size: 10px; line-height: 1.35; }
-.layout-studio { display: grid; grid-template-columns: 280px minmax(0,1fr); gap: 22px; align-items: start; }
+.layout-studio { display: grid; grid-template-columns: 240px minmax(0,1fr); gap: 16px; align-items: start; }
 .layout-phone { width: 100%; background:
   linear-gradient(#07121d,#07121d) 0 0/100% 18%,
   linear-gradient(90deg,#123,#1a4a44 40%,#3a2a55) 0 18%/100% 64%,
@@ -158,16 +158,26 @@ a { color: inherit; }
   background-repeat: no-repeat;
   box-shadow: inset 0 0 0 1px #ffffff14;
 }
-.layout-title { position: absolute; left: 7%; right: 7%; z-index: 2; text-align: center; text-transform: uppercase; font-style: italic; font-weight: 900; letter-spacing: -.3px; line-height: .92; text-shadow: 0 2px 0 #000, 0 0 12px #000; }
+.layout-title { position: absolute; left: 6%; right: 6%; z-index: 2; text-align: center; text-transform: uppercase; font-style: italic; font-weight: 900; letter-spacing: -.3px; line-height: .92; text-shadow: 0 2px 0 #000, 0 0 12px #000; }
 .layout-title span { display: block; }
-.layout-title span:first-child { color: #fff; font-size: 15px; }
-.layout-title span:last-child { color: #ffe14a; font-size: 18px; }
-.layout-caption { position: absolute; left: 8%; right: 8%; z-index: 2; text-align: center; font-weight: 800; line-height: 1.15; text-shadow: 0 2px 0 #111, 0 0 8px #000; }
-.layout-groups { display: grid; gap: 12px; }
-.layout-group { padding: 12px; border: 1px solid #234666; border-radius: 12px; background: #0b1725; }
-.layout-group h3 { margin: 0 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #d7e4f2; }
-.layout-group .small-toggle { height: auto; min-height: 36px; margin-bottom: 10px; padding: 8px 10px; }
-@media (max-width: 900px) { .layout-studio { grid-template-columns: 1fr; } .layout-phone { max-width: 280px; } }
+.layout-title span:first-child { color: #fff; font-size: 14px; }
+.layout-title span:last-child { color: #ffe14a; font-size: 16px; }
+.layout-caption { position: absolute; left: 6%; right: 6%; z-index: 2; text-align: center; font-weight: 800; line-height: 1.1; text-shadow: 0 2px 0 #111, 0 0 8px #000; }
+.layout-groups { display: grid; gap: 8px; }
+.layout-group { padding: 8px 10px 10px; border: 1px solid #234666; border-radius: 10px; background: #0b1725; }
+.layout-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.layout-head h3, .layout-group h3 { margin: 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #d7e4f2; }
+.layout-head-toggles { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.layout-group .small-toggle { height: 26px; min-height: 0; margin: 0; padding: 0 8px; border-radius: 8px; }
+.layout-group .advanced-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; padding: 0; }
+.layout-group .control { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 8px; align-items: end; }
+.layout-group .control label { min-height: 0; }
+.layout-group .control select, .layout-group .control input[type=range] { grid-column: 1 / -1; }
+.layout-group .control select { height: 30px; border-radius: 8px; font-size: 11px; }
+.layout-group .range-value { grid-row: 1; grid-column: 2; font-size: 10px; }
+.layout-studio .tiny-note { margin-top: 6px; }
+@media (max-width: 1200px) { .layout-group .advanced-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .layout-studio { grid-template-columns: 1fr; } .layout-phone { max-width: 240px; } }
 @media (max-width: 1100px) { .brand-preview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .brand-preview-grid { grid-template-columns: 1fr; } }
 .error-box { margin-top: 11px; padding: 10px 12px; border: 1px solid #59333a; border-radius: 9px; background: #27161c; color: #ffabb4; font-size: 12px; }
@@ -300,6 +310,7 @@ a { color: inherit; }
 .create-panel { padding: clamp(18px,2vw,26px) clamp(18px,2.4vw,34px) clamp(16px,1.8vw,22px); }
 .control-row { align-items: end; gap: clamp(9px,1vw,15px); }
 .control label { display: flex; min-height: 24px; align-items: flex-end; line-height: 1.25; }
+.layout-group .control label { min-height: 0; }
 .advanced-grid { align-items: end; }
 .small-toggle { align-self: end; }
 .job-panel {
@@ -527,12 +538,6 @@ a { color: inherit; }
       <div class="advanced-grid">
         <div class="control"><label for="outputDir">SAVE CLIPS TO</label><input id="outputDir" form="createForm" class="field" type="text" value="/workspace/risoca-ai/output" spellcheck="false"><span id="outputPathStatus" class="output-path-status">Checking output folder…</span></div>
         <div class="control"><label for="framing">VIDEO FRAMING</label><select id="framing" form="createForm" class="field"><option value="full_blur">Full frame · blurred background</option><option value="auto">Automatic subject tracking</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></div>
-        <div class="control"><label for="captionFamily">FONT FAMILY</label><select id="captionFamily" form="createForm" class="field"><option>DejaVu Sans</option></select></div>
-        <div class="control"><label for="captionStyle">FONT STYLE</label><select id="captionStyle" form="createForm" class="field"><option value="bold">Bold</option><option value="regular">Regular</option><option value="italic">Italic</option><option value="bold_italic">Bold Italic</option></select></div>
-        <div class="control"><label for="captionSize">CAPTION SIZE · 1080P REFERENCE</label><input id="captionSize" form="createForm" type="range" min="28" max="84" step="2" value="44"><span class="range-value"><span id="captionSizeValue">44</span> px</span></div>
-        <div class="control"><label for="captionOutline">TEXT OUTLINE</label><input id="captionOutline" form="createForm" type="range" min="1" max="8" step="1" value="2"><span class="range-value"><span id="captionOutlineValue">2</span> px</span></div>
-        <div class="control"><label for="captionShadow">TEXT SHADOW</label><input id="captionShadow" form="createForm" type="range" min="0" max="6" step="1" value="2"><span class="range-value"><span id="captionShadowValue">2</span> px</span></div>
-        <div class="control"><label for="captionColor">SPOKEN WORD COLOR</label><select id="captionColor" form="createForm" class="field"><option value="yellow">Yellow</option><option value="red">Red</option></select></div>
       </div>
       <div class="brand-studio">
         <h2>Clip layout</h2>
@@ -545,37 +550,37 @@ a { color: inherit; }
               <div id="layoutCaption" class="layout-caption">God, please!<br>He almost crashed it.</div>
               <img id="layoutFollow" class="brand-bottom" alt="Bottom logo">
             </div>
-            <div class="tiny-note">The title is a two-line sample under the top logo. The caption is a two-line sample you can raise or lower.</div>
           </div>
           <div class="layout-groups">
             <section class="layout-group">
-              <h3>Top logo</h3>
-              <label class="small-toggle"><input id="brandTopLogo" form="createForm" type="checkbox" checked> Show top logo</label>
+              <div class="layout-head"><h3>Top logo</h3><label class="small-toggle"><input id="brandTopLogo" form="createForm" type="checkbox" checked> Show top logo</label></div>
               <div class="advanced-grid">
                 <div class="control"><label for="brandTopVersion">VERSION</label><select id="brandTopVersion" form="createForm" class="field"><option value="random">Random</option></select></div>
-                <div class="control"><label for="brandTopWidth">WIDTH</label><input id="brandTopWidth" form="createForm" type="range" min="18" max="90" step="1" value="42"><span class="range-value"><span id="brandTopWidthValue">42</span>%</span></div>
-                <div class="control"><label for="brandTopOpacity">OPACITY</label><input id="brandTopOpacity" form="createForm" type="range" min="20" max="100" step="1" value="92"><span class="range-value"><span id="brandTopOpacityValue">92</span>%</span></div>
-                <div class="control"><label for="brandTopMargin">TOP MARGIN</label><input id="brandTopMargin" form="createForm" type="range" min="1" max="18" step="1" value="3"><span class="range-value"><span id="brandTopMarginValue">3</span>%</span></div>
+                <div class="control"><label for="brandTopWidth">WIDTH</label><input id="brandTopWidth" form="createForm" type="range" min="18" max="90" step="1" value="46"><span class="range-value"><span id="brandTopWidthValue">46</span>%</span></div>
+                <div class="control"><label for="brandTopOpacity">OPACITY</label><input id="brandTopOpacity" form="createForm" type="range" min="20" max="100" step="1" value="79"><span class="range-value"><span id="brandTopOpacityValue">79</span>%</span></div>
+                <div class="control"><label for="brandTopMargin">TOP MARGIN</label><input id="brandTopMargin" form="createForm" type="range" min="1" max="18" step="1" value="4"><span class="range-value"><span id="brandTopMarginValue">4</span>%</span></div>
               </div>
             </section>
             <section class="layout-group">
-              <h3>Captions</h3>
-              <label class="small-toggle"><input id="captions" form="createForm" type="checkbox" checked> Burn captions into clips</label>
+              <div class="layout-head"><h3>Captions</h3><label class="small-toggle"><input id="captions" form="createForm" type="checkbox" checked> Burn captions into clips</label></div>
               <div class="advanced-grid">
                 <div class="control"><label for="captionPosition">PLACEMENT</label><select id="captionPosition" form="createForm" class="field"><option value="bottom">Above the bottom logo</option><option value="center">Center</option></select></div>
-                <div class="control"><label for="captionMargin">HEIGHT FROM BOTTOM</label><input id="captionMargin" form="createForm" type="range" min="8" max="48" step="1" value="34"><span class="range-value"><span id="captionMarginValue">34</span>%</span></div>
+                <div class="control"><label for="captionMargin">HEIGHT FROM BOTTOM</label><input id="captionMargin" form="createForm" type="range" min="8" max="48" step="1" value="23"><span class="range-value"><span id="captionMarginValue">23</span>%</span></div>
+                <div class="control"><label for="captionFamily">FONT FAMILY</label><select id="captionFamily" form="createForm" class="field"><option>DejaVu Sans</option></select></div>
+                <div class="control"><label for="captionStyle">FONT STYLE</label><select id="captionStyle" form="createForm" class="field"><option value="bold">Bold</option><option value="regular">Regular</option><option value="italic">Italic</option><option value="bold_italic">Bold Italic</option></select></div>
+                <div class="control"><label for="captionSize">CAPTION SIZE · 1080P REFERENCE</label><input id="captionSize" form="createForm" type="range" min="28" max="84" step="2" value="50"><span class="range-value"><span id="captionSizeValue">50</span> px</span></div>
+                <div class="control"><label for="captionOutline">TEXT OUTLINE</label><input id="captionOutline" form="createForm" type="range" min="1" max="8" step="1" value="1"><span class="range-value"><span id="captionOutlineValue">1</span> px</span></div>
+                <div class="control"><label for="captionShadow">TEXT SHADOW</label><input id="captionShadow" form="createForm" type="range" min="0" max="6" step="1" value="2"><span class="range-value"><span id="captionShadowValue">2</span> px</span></div>
+                <div class="control"><label for="captionColor">SPOKEN WORD COLOR</label><select id="captionColor" form="createForm" class="field"><option value="yellow">Yellow</option><option value="red">Red</option></select></div>
               </div>
             </section>
             <section class="layout-group">
-              <h3>Bottom logo</h3>
-              <label class="small-toggle"><input id="brandBottomFollow" form="createForm" type="checkbox" checked> Show bottom Follow logo</label>
+              <div class="layout-head"><h3>Bottom logo</h3><div class="layout-head-toggles"><label class="small-toggle"><input id="brandBottomFollow" form="createForm" type="checkbox" checked> Show bottom Follow logo</label><label class="small-toggle"><input id="brandRandom" form="createForm" type="checkbox" checked> New pair every clip</label></div></div>
               <div class="advanced-grid">
                 <div class="control"><label for="brandBottomVersion">VERSION</label><select id="brandBottomVersion" form="createForm" class="field"><option value="random">Random</option></select></div>
-                <div class="control"><label for="brandBottomWidth">WIDTH</label><input id="brandBottomWidth" form="createForm" type="range" min="30" max="95" step="1" value="78"><span class="range-value"><span id="brandBottomWidthValue">78</span>%</span></div>
-                <div class="control"><label for="brandBottomMargin">BOTTOM MARGIN</label><input id="brandBottomMargin" form="createForm" type="range" min="2" max="28" step="1" value="14"><span class="range-value"><span id="brandBottomMarginValue">14</span>%</span></div>
-                <div class="control"><label for="brandBottomDuration">SHOW FOR</label><input id="brandBottomDuration" form="createForm" type="range" min="3" max="5" step="1" value="4"><span class="range-value"><span id="brandBottomDurationValue">4</span> s</span></div>
+                <div class="control"><label for="brandBottomWidth">WIDTH</label><input id="brandBottomWidth" form="createForm" type="range" min="30" max="95" step="1" value="67"><span class="range-value"><span id="brandBottomWidthValue">67</span>%</span></div>
+                <div class="control"><label for="brandBottomMargin">BOTTOM MARGIN</label><input id="brandBottomMargin" form="createForm" type="range" min="2" max="28" step="1" value="8"><span class="range-value"><span id="brandBottomMarginValue">8</span>%</span></div>
               </div>
-              <label class="small-toggle"><input id="brandRandom" form="createForm" type="checkbox" checked> Pick a new logo pair for every clip</label>
             </section>
           </div>
         </div>
@@ -602,10 +607,10 @@ function updateCaptionPreview(){const preview=$('layoutCaption');if(!preview)ret
 function fillBrandVersionSelect(select,assets,selected){const previous=selected||select.value||'random';select.replaceChildren();const random=document.createElement('option');random.value='random';random.textContent='Random';select.append(random);for(const asset of assets||[]){const option=document.createElement('option');option.value=asset.version_label;option.textContent=`${asset.version_label.toUpperCase()} · ${asset.filename}`;select.append(option)}const values=[...select.options].map(option=>option.value);select.value=values.includes(previous)?previous:'random'}
 function placeLayoutTitle(tries=0){const logo=$('layoutTopLogo'),title=$('layoutTitle');if(!logo||!title||title.style.display==='none'||logo.style.display==='none')return;if(!logo.offsetHeight&&tries<30){requestAnimationFrame(()=>placeLayoutTitle(tries+1));return}title.style.top=`${logo.offsetTop+logo.offsetHeight+8}px`}
 function chosenBrandAsset(kind, versionId){const version=$(versionId).value;const items=(brandCombinations||[]).map(item=>kind==='top'?{file:item.top_logo,url:item.top_logo_url}:{file:item.bottom_follow,url:item.bottom_follow_url});const match=items.find(item=>version!=='random'&&item.file&&item.file.toLowerCase().includes(`-${version}.`));return match||items[0]||{url:''}}
-function updateBrandStudioPreview(){const topOn=$('brandTopLogo').checked,bottomOn=$('brandBottomFollow').checked,topWidth=$('brandTopWidth').value,topOpacity=$('brandTopOpacity').value,topMargin=$('brandTopMargin').value,bottomWidth=$('brandBottomWidth').value,bottomMargin=$('brandBottomMargin').value,duration=$('brandBottomDuration').value;const top=chosenBrandAsset('top','brandTopVersion'),follow=chosenBrandAsset('bottom','brandBottomVersion');const topLogo=$('layoutTopLogo'),followLogo=$('layoutFollow'),title=$('layoutTitle');topLogo.style.display=topOn&&top.url?'block':'none';if(top.url)topLogo.src=top.url;topLogo.style.width=`${topWidth}%`;topLogo.style.top=`${topMargin}%`;topLogo.style.opacity=String(Number(topOpacity)/100);followLogo.style.display=bottomOn&&follow.url?'block':'none';if(follow.url)followLogo.src=follow.url;followLogo.style.width=`${bottomWidth}%`;followLogo.style.bottom=`${bottomMargin}%`;title.style.display=topOn?'block':'none';topLogo.onload=()=>placeLayoutTitle();placeLayoutTitle();$('brandTopWidthValue').textContent=topWidth;$('brandTopOpacityValue').textContent=topOpacity;$('brandTopMarginValue').textContent=topMargin;$('brandBottomWidthValue').textContent=bottomWidth;$('brandBottomMarginValue').textContent=bottomMargin;$('brandBottomDurationValue').textContent=duration;updateCaptionPreview()}
+function updateBrandStudioPreview(){const topOn=$('brandTopLogo').checked,bottomOn=$('brandBottomFollow').checked,topWidth=$('brandTopWidth').value,topOpacity=$('brandTopOpacity').value,topMargin=$('brandTopMargin').value,bottomWidth=$('brandBottomWidth').value,bottomMargin=$('brandBottomMargin').value;const top=chosenBrandAsset('top','brandTopVersion'),follow=chosenBrandAsset('bottom','brandBottomVersion');const topLogo=$('layoutTopLogo'),followLogo=$('layoutFollow'),title=$('layoutTitle');topLogo.style.display=topOn&&top.url?'block':'none';if(top.url)topLogo.src=top.url;topLogo.style.width=`${topWidth}%`;topLogo.style.top=`${topMargin}%`;topLogo.style.opacity=String(Number(topOpacity)/100);followLogo.style.display=bottomOn&&follow.url?'block':'none';if(follow.url)followLogo.src=follow.url;followLogo.style.width=`${bottomWidth}%`;followLogo.style.bottom=`${bottomMargin}%`;title.style.display=topOn?'block':'none';topLogo.onload=()=>placeLayoutTitle();placeLayoutTitle();$('brandTopWidthValue').textContent=topWidth;$('brandTopOpacityValue').textContent=topOpacity;$('brandTopMarginValue').textContent=topMargin;$('brandBottomWidthValue').textContent=bottomWidth;$('brandBottomMarginValue').textContent=bottomMargin;updateCaptionPreview()}
 let brandCombinations=[];
-async function loadRenderSettings(){const data=await request('/api/settings'),s=data.settings||{};$('outputDir').value=data.output_dir||s.output_dir||'/workspace/risoca-ai/output';$('outputPathStatus').textContent=data.output_available?`Ready · ${data.output_dir}`:(data.output_message||'Output folder unavailable. Choose another folder and save.');const fonts=data.available_fonts||['DejaVu Sans'];fillSelect($('captionFamily'),fonts,s.caption_font_family||'DejaVu Sans','No compatible fonts found');$('framing').value=s.framing||'full_blur';$('captionPosition').value=s.caption_position||'bottom';$('captionColor').value=s.caption_highlight_color||'yellow';$('captionStyle').value=s.caption_font_style||'bold';$('captionSize').value=s.caption_font_size||44;$('captionOutline').value=s.caption_outline||2;$('captionShadow').value=s.caption_shadow??2;$('captionMargin').value=s.caption_margin??34;$('captions').checked=s.captions!==false;$('brandTopLogo').checked=s.branding_top_logo!==false;$('brandBottomFollow').checked=s.branding_bottom_follow!==false;$('brandRandom').checked=s.branding_random!==false;const assets=data.branding_assets||{};fillBrandVersionSelect($('brandTopVersion'),assets.top_logo||[],s.branding_top_logo_version||'random');fillBrandVersionSelect($('brandBottomVersion'),assets.bottom_follow||[],s.branding_bottom_follow_version||'random');$('brandTopWidth').value=s.branding_top_logo_width??42;$('brandTopOpacity').value=s.branding_top_logo_opacity??92;$('brandTopMargin').value=s.branding_top_logo_margin??3;$('brandBottomWidth').value=s.branding_bottom_follow_width??78;$('brandBottomMargin').value=s.branding_bottom_follow_margin??14;$('brandBottomDuration').value=s.branding_bottom_follow_duration??4;brandCombinations=data.branding_combinations||[];updateBrandStudioPreview(brandCombinations);updateCaptionPreview()}
-function collectRenderSettings(){return {output_dir:$('outputDir').value.trim(),framing:$('framing').value,caption_position:$('captionPosition').value,caption_highlight_color:$('captionColor').value,caption_font_size:Number($('captionSize').value),caption_font_family:$('captionFamily').value,caption_font_style:$('captionStyle').value,caption_outline:Number($('captionOutline').value),caption_shadow:Number($('captionShadow').value),caption_margin:Number($('captionMargin').value),captions:$('captions').checked,branding_top_logo:$('brandTopLogo').checked,branding_bottom_follow:$('brandBottomFollow').checked,branding_random:$('brandRandom').checked,branding_top_logo_version:$('brandTopVersion').value,branding_bottom_follow_version:$('brandBottomVersion').value,branding_top_logo_width:Number($('brandTopWidth').value),branding_top_logo_opacity:Number($('brandTopOpacity').value),branding_top_logo_margin:Number($('brandTopMargin').value),branding_bottom_follow_width:Number($('brandBottomWidth').value),branding_bottom_follow_margin:Number($('brandBottomMargin').value),branding_bottom_follow_duration:Number($('brandBottomDuration').value)}}
+async function loadRenderSettings(){const data=await request('/api/settings'),s=data.settings||{};$('outputDir').value=data.output_dir||s.output_dir||'/workspace/risoca-ai/output';$('outputPathStatus').textContent=data.output_available?`Ready · ${data.output_dir}`:(data.output_message||'Output folder unavailable. Choose another folder and save.');const fonts=data.available_fonts||['DejaVu Sans'];fillSelect($('captionFamily'),fonts,s.caption_font_family||'DejaVu Sans','No compatible fonts found');$('framing').value=s.framing||'full_blur';$('captionPosition').value=s.caption_position||'bottom';$('captionColor').value=s.caption_highlight_color||'yellow';$('captionStyle').value=s.caption_font_style||'bold';$('captionSize').value=s.caption_font_size||50;$('captionOutline').value=s.caption_outline||1;$('captionShadow').value=s.caption_shadow??2;$('captionMargin').value=s.caption_margin??23;$('captions').checked=s.captions!==false;$('brandTopLogo').checked=s.branding_top_logo!==false;$('brandBottomFollow').checked=s.branding_bottom_follow!==false;$('brandRandom').checked=s.branding_random!==false;const assets=data.branding_assets||{};fillBrandVersionSelect($('brandTopVersion'),assets.top_logo||[],s.branding_top_logo_version||'random');fillBrandVersionSelect($('brandBottomVersion'),assets.bottom_follow||[],s.branding_bottom_follow_version||'random');$('brandTopWidth').value=s.branding_top_logo_width??46;$('brandTopOpacity').value=s.branding_top_logo_opacity??79;$('brandTopMargin').value=s.branding_top_logo_margin??4;$('brandBottomWidth').value=s.branding_bottom_follow_width??67;$('brandBottomMargin').value=s.branding_bottom_follow_margin??8;brandCombinations=data.branding_combinations||[];updateBrandStudioPreview(brandCombinations);updateCaptionPreview()}
+function collectRenderSettings(){return {output_dir:$('outputDir').value.trim(),framing:$('framing').value,caption_position:$('captionPosition').value,caption_highlight_color:$('captionColor').value,caption_font_size:Number($('captionSize').value),caption_font_family:$('captionFamily').value,caption_font_style:$('captionStyle').value,caption_outline:Number($('captionOutline').value),caption_shadow:Number($('captionShadow').value),caption_margin:Number($('captionMargin').value),captions:$('captions').checked,branding_top_logo:$('brandTopLogo').checked,branding_bottom_follow:$('brandBottomFollow').checked,branding_random:$('brandRandom').checked,branding_top_logo_version:$('brandTopVersion').value,branding_bottom_follow_version:$('brandBottomVersion').value,branding_top_logo_width:Number($('brandTopWidth').value),branding_top_logo_opacity:Number($('brandTopOpacity').value),branding_top_logo_margin:Number($('brandTopMargin').value),branding_bottom_follow_width:Number($('brandBottomWidth').value),branding_bottom_follow_margin:Number($('brandBottomMargin').value)}}
 function elapsedText(seconds){const n=Math.max(0,Math.floor(seconds||0));return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`}
 function timeText(seconds){const n=Math.max(0,Number(seconds)||0),minutes=Math.floor(n/60),rest=(n-minutes*60).toFixed(1).padStart(4,'0');return `${minutes}:${rest}`}
 function parseTime(value){const parts=String(value).trim().split(':');if(parts.length===1)return Number(parts[0]);if(parts.length===2)return Number(parts[0])*60+Number(parts[1]);if(parts.length===3)return Number(parts[0])*3600+Number(parts[1])*60+Number(parts[2]);return NaN}
@@ -649,7 +654,7 @@ document.querySelectorAll('[data-ai-open]').forEach(button=>button.addEventListe
 $('clearAiCache').addEventListener('click',async()=>{if(!confirm('Clear Clipper temporary work and regenerable analysis caches? This does not remove model weights, but older jobs may need their source video and transcript processed again.'))return;const button=$('clearAiCache');button.disabled=true;try{const result=await request('/api/ai/clear-cache',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});notify(`Cleared ${result.cleared_display} of safe caches`);await refreshAiPanel()}catch(e){notify(e.message)}finally{button.disabled=false}});
 $('createForm').addEventListener('submit',async event=>{event.preventDefault();if(pollTimer){notify('A job is already running.');return}const body={url:$('url').value.trim(),num_clips:Number($('numClips').value),aspect_ratio:$('aspect').value,quality:$('quality').value,provider:$('provider').value,model:$('model').value,analysis_depth:$('analysisDepth').value,...collectRenderSettings()};$('createButton').disabled=true;$('createButton').textContent='Starting…';$('historySection').classList.add('hidden');$('resultsSection').classList.add('hidden');$('clips').replaceChildren();try{const data=await request('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});renderedJobId=null;paintJob(data.job);beginPolling(data.job.id)}catch(e){notify(e.message);$('createButton').disabled=false}finally{$('createButton').textContent='✦  Create clips'}});
 document.querySelectorAll('#captionPosition,#captionFamily,#captionStyle,#captionSize,#captionOutline,#captionShadow,#captionMargin,#captionColor,#captions').forEach(control=>control.addEventListener('input',updateCaptionPreview));
-document.querySelectorAll('#brandTopLogo,#brandBottomFollow,#brandRandom,#brandTopVersion,#brandBottomVersion,#brandTopWidth,#brandTopOpacity,#brandTopMargin,#brandBottomWidth,#brandBottomMargin,#brandBottomDuration').forEach(control=>control.addEventListener('input',()=>updateBrandStudioPreview()));
+document.querySelectorAll('#brandTopLogo,#brandBottomFollow,#brandRandom,#brandTopVersion,#brandBottomVersion,#brandTopWidth,#brandTopOpacity,#brandTopMargin,#brandBottomWidth,#brandBottomMargin').forEach(control=>control.addEventListener('input',()=>updateBrandStudioPreview()));
 $('saveRenderSettings').addEventListener('click',async()=>{const button=$('saveRenderSettings');button.disabled=true;try{const data=await request('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(collectRenderSettings())});$('outputPathStatus').textContent=`Ready · ${data.output_dir}`;brandCombinations=data.branding_combinations||brandCombinations;updateBrandStudioPreview(brandCombinations);notify('Caption, branding, and output defaults saved')}catch(e){notify(e.message);$('outputPathStatus').textContent=e.message}finally{button.disabled=false}});
 $('openOutputFolder').addEventListener('click',async()=>{try{await request('/api/settings/open-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){notify(e.message)}});
 async function boot(){try{const status=await request('/api/status');setAiProviders(status.providers);const job=status.active_job||status.latest_job;if(job){paintJob(job);if(!['complete','failed','cancelled'].includes(job.status))beginPolling(job.id)}await Promise.all([loadRenderSettings(),refreshAiPanel(),refreshHistory()])}catch(e){$('ollamaText').textContent='Dashboard connection issue';$('ollamaDot').className='dot bad'}}boot();

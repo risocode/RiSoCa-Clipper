@@ -105,6 +105,36 @@ class AnchoredHighlightTests(unittest.TestCase):
         )
         self.assertEqual(result[0]["title"], "Oh The Chair Broke During My Work…")
 
+    def test_ai_hook_title_is_kept_when_the_clip_supports_it(self):
+        result = _sanitize_anchored_highlights(
+            [{
+                "title": "Cheap chairs",
+                "hook_title": "Two cheap chairs / instead of one good one",
+                "start_segment": 2,
+                "end_segment": 3,
+                "score": 90,
+                "hook_sentence": "I bought two cheap chairs instead of one good one.",
+            }],
+            self.segments,
+        )
+        self.assertEqual(result[0]["hook_title"], "Two Cheap Chairs / Instead Of One Good One")
+        self.assertEqual(result[0]["title"], result[0]["hook_title"])
+
+    def test_invented_hook_title_falls_back_to_the_transcript(self):
+        result = _sanitize_anchored_highlights(
+            [{
+                "title": "A chair lesson",
+                "hook_title": "Secret treasure / hidden in the vault",
+                "start_segment": 2,
+                "end_segment": 3,
+                "score": 90,
+                "hook_sentence": "I bought two cheap chairs instead of one good one.",
+            }],
+            self.segments,
+        )
+        self.assertEqual(result[0]["hook_title"], "")
+        self.assertEqual(result[0]["title"], "I Bought Two Cheap Chairs Instead Of…")
+
     def test_deduplication_rejects_nested_ranges(self):
         result = dedupe_highlights([
             {"start_time": 0, "end_time": 16, "score": 95},

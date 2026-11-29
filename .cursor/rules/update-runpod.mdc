@@ -1,0 +1,17 @@
+---
+description: Deploy RiSoCa Clipper app changes to the RunPod server
+alwaysApply: true
+---
+
+# Update the RunPod server
+
+After changing app code in this project, copy those changes to the live RunPod app in the same turn. Do this even when the files are not committed or pushed to GitHub. Copy from this computer. Do not wait for GitHub. The dashboard the user opens is the server, not this computer.
+
+- Host: `root@103.196.86.43`, port `52595`, key `~/.ssh/id_ed25519_runpod`
+- App directory: `/opt/RiSoCa-Clipper-source`
+- Dashboard: `127.0.0.1:8765`, started with `.venv/bin/python -m shorts_generator.dashboard` and logged to `/workspace/risoca-ai/logs/dashboard.log`
+- Settings stay in `/workspace/risoca-ai/clipper-state/Config`
+
+Before replacing a file, copy it to `/workspace/risoca-ai/backups/` with a plain byte copy. Send files with Unix line endings. Restart only the dashboard process after Python or dashboard files change. Leave Ollama running.
+
+Do not delete or move clips, models, caches, the virtualenv, branding images, or settings. Do not print secrets or private keys. Do not `git clean` the server tree. The folders `cache`, `clipper-state`, `logs`, and `output` are links to `/workspace/risoca-ai/` and must stay linked.

@@ -139,7 +139,8 @@ def build_upload_metadata(
     """Create compact, editable metadata suggestions from the selected passage."""
     passage = _clip_transcript(transcript_segments, clip)
     hook = str(clip.get("hook_sentence") or "").strip()
-    title = str(clip.get("title") or "Untitled clip").strip()
+    hook_title = " ".join(str(clip.get("hook_title") or "").split()).strip()
+    title = hook_title or str(clip.get("title") or "Untitled clip").strip()
     hashtags = _hashtag_words(passage or hook, title)
     if aspect_ratio == "9:16":
         hashtags.append("#Shorts")
@@ -157,6 +158,9 @@ def build_upload_metadata(
     hooks = _clean_thumbnail_hooks(
         clip.get("thumbnail_hooks"), title, hook, passage,
     )
+    if hook_title:
+        hooks = [hook_title] + [item for item in hooks if item.casefold() != hook_title.casefold()]
+        hooks = hooks[:3]
     return {
         "title": title[:100],
         "description": description,

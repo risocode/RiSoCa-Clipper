@@ -4,6 +4,9 @@ from pathlib import Path
 
 from shorts_generator.local.clipper import (
     _crop_dimensions,
+    _hook_title_ass_document,
+    _hook_title_lines,
+    _hook_title_top,
     _write_clip_ass_captions,
     _write_clip_captions,
 )
@@ -129,6 +132,46 @@ class ClipCaptionTests(unittest.TestCase):
         self.assertGreater(len(caption_lines), 1)
         self.assertTrue(all(len(line) <= 34 for line in caption_lines))
         self.assertEqual(" ".join(caption_lines), text)
+
+
+class HookTitleOverlayTests(unittest.TestCase):
+    def test_hook_title_splits_into_two_uppercase_lines(self):
+        self.assertEqual(
+            _hook_title_lines("Hey Mom I Just Won / You 44 Thousand"),
+            ["HEY MOM I JUST WON", "YOU 44 THOUSAND"],
+        )
+        self.assertEqual(
+            _hook_title_lines("Hey Mom I Just Won You 44"),
+            ["HEY MOM I JUST", "WON YOU 44"],
+        )
+        self.assertEqual(_hook_title_lines(""), [])
+
+    def test_title_is_drawn_under_the_top_logo_for_the_whole_clip(self):
+        png = Path(__file__).resolve().parents[1] / "asssets" / "branding" / "top-logo" / "risoca-top-logo-v1.png"
+        branding = {
+            "top_logo_enabled": True,
+            "top_logo_path": str(png),
+            "top_logo_width": 46,
+            "top_logo_margin": 4,
+        }
+        top = _hook_title_top(1080, 1920, branding)
+        self.assertGreater(top, int(1920 * 0.04))
+        document = _hook_title_ass_document(
+            ["HEY MOM I JUST WON", "YOU 44 THOUSAND"], 1080, 1920, 65.0, top,
+        )
+        self.assertIn("PlayResX: 1080", document)
+        self.assertIn("PlayResY: 1920", document)
+        self.assertIn("&H00FFFFFF", document)
+        self.assertIn("&H004AE1FF", document)
+        self.assertIn("HEY MOM I JUST WON", document)
+        self.assertIn("YOU 44 THOUSAND", document)
+        self.assertIn("0:01:05.00", document)
+        styles = [line for line in document.splitlines() if line.startswith("Style:")]
+        alignment = styles[0].split(",")[18]
+        self.assertEqual(alignment, "8")
+        margin = int(styles[0].split(",")[21])
+        self.assertEqual(margin, top)
+        self.assertGreater(int(styles[1].split(",")[21]), margin)
 
 
 if __name__ == "__main__":

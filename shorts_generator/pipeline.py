@@ -6,6 +6,7 @@ Two modes:
   * mode="local"            — yt-dlp + faster-whisper + Ollama, OpenAI, or Gemini + FFmpeg/OpenCV.
                               Self-hosted; LLM_PROVIDER selects the local LLM.
 """
+import errno
 import os
 import re
 import json
@@ -185,6 +186,46 @@ def _write_research_cache(path: Path, signature: Dict, candidates: List[Dict], s
         print(f"[pipeline/local] could not save highlight research cache: {exc}", flush=True)
 
 
+def _relocate_path(source: Path, destination: Path) -> None:
+    """Move a file or folder onto the output location.
+
+    The working files live under AI/Temp and the finished clips live on the
+    output path. Those are often different drives, and a rename then fails
+    with "Invalid cross-device link". Copy the bytes instead. The output
+    volume also rejects permission and timestamp copies, so only file contents
+    are written.
+    """
+    try:
+        source.rename(destination)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    _copy_bytes_then_remove(source, destination)
+
+
+def _copy_bytes_then_remove(source: Path, destination: Path) -> None:
+    if source.is_dir():
+        destination.mkdir()
+        try:
+            for child in source.iterdir():
+                target = destination / child.name
+                if child.is_dir():
+                    _copy_bytes_then_remove(child, target)
+                else:
+                    shutil.copyfile(child, target)
+        except Exception:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
+        shutil.rmtree(source, ignore_errors=True)
+        return
+    shutil.copyfile(source, destination)
+    try:
+        source.unlink()
+    except OSError:
+        pass
+
+
 def _safe_folder_part(value: str, fallback: str, limit: int = 84) -> str:
     value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(value or ""))
     value = re.sub(r"\s+", " ", value).strip(" .")
@@ -224,12 +265,14 @@ def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path)
     while True:
         destination = output_root / (title if suffix == 1 else f"{title} ({suffix})")
         try:
-            clip_dir.rename(destination)
+            if destination.exists():
+                raise FileExistsError(errno.EEXIST, "Directory exists", str(destination))
+            _relocate_path(clip_dir, destination)
             break
-        except OSError:
+        except OSError as exc:
             # Another concurrent run may have claimed the same AI title after
             # our existence check. Keep it intact and claim the next suffix.
-            if not destination.exists():
+            if exc.errno not in {errno.EEXIST, errno.ENOTEMPTY} or not destination.exists():
                 raise
             suffix += 1
 
@@ -237,7 +280,7 @@ def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path)
         current = destination / Path(clip["clip_url"]).name
         clip_title = _safe_folder_part(clip.get("title", ""), f"Clip {index:02d}", limit=68)
         final_path = destination / f"{index:02d} - {clip_title}.mp4"
-        current.rename(final_path)
+        _relocate_path(current, final_path)
         if not final_path.is_file() or final_path.stat().st_size <= 0:
             raise RuntimeError(f"The final clip file is missing or empty after saving: {final_path}")
         clip["clip_url"] = str(final_path)

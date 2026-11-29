@@ -26,12 +26,12 @@ DEFAULT_BRANDING_SETTINGS: Dict[str, Any] = {
     "branding_random": True,
     "branding_top_logo_version": "random",
     "branding_bottom_follow_version": "random",
-    "branding_top_logo_width": 42,
-    "branding_top_logo_opacity": 92,
-    "branding_top_logo_margin": 3,
-    "branding_bottom_follow_width": 78,
-    "branding_bottom_follow_margin": 14,
-    "branding_bottom_follow_duration": 4,
+    "branding_top_logo_width": 46,
+    "branding_top_logo_opacity": 79,
+    "branding_top_logo_margin": 4,
+    "branding_bottom_follow_width": 67,
+    "branding_bottom_follow_margin": 8,
+    "branding_bottom_follow_duration": 0,
 }
 
 
@@ -169,7 +169,6 @@ def normalize_branding_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[st
     clamp("branding_top_logo_margin", 1, 18)
     clamp("branding_bottom_follow_width", 30, 95)
     clamp("branding_bottom_follow_margin", 2, 28)
-    clamp("branding_bottom_follow_duration", 3, 5)
     return settings
 
 

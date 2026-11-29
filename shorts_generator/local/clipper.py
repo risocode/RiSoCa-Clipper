@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import textwrap
 from datetime import datetime
@@ -243,6 +244,140 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
+def _hook_title_lines(title: str) -> List[str]:
+    """Turn a clip title into the two on-video lines shown under the top logo."""
+    text = str(title or "").replace("\r", " ").replace("\n", " / ").replace("|", " / ")
+    text = re.sub(r"\s*/\s*", " / ", text)
+    text = re.sub(r"\s+", " ", text).strip(" /")
+    parts = [part.strip(" .") for part in text.split(" / ") if part.strip(" .")]
+    if len(parts) >= 2:
+        chosen = parts[:2]
+    else:
+        words = parts[0].split() if parts else []
+        if len(words) >= 4:
+            midpoint = max(2, min(len(words) - 2, (len(words) + 1) // 2))
+            chosen = [" ".join(words[:midpoint]), " ".join(words[midpoint:])]
+        elif words:
+            chosen = [" ".join(words[:6])]
+        else:
+            chosen = []
+    lines = []
+    for part in chosen:
+        words = part.split()[:6]
+        if words:
+            lines.append(" ".join(words).upper())
+    return lines
+
+
+def _png_pixel_size(path: Path) -> Optional[tuple]:
+    try:
+        header = path.read_bytes()[:24]
+    except OSError:
+        return None
+    if len(header) < 24 or not header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    width, height = struct.unpack(">II", header[16:24])
+    if width and height:
+        return int(width), int(height)
+    return None
+
+
+def _image_pixel_size(path: Path) -> Optional[tuple]:
+    size = _png_pixel_size(path)
+    if size:
+        return size
+    probed = probe_video(str(path))
+    width, height = int(probed.get("width") or 0), int(probed.get("height") or 0)
+    if width and height:
+        return width, height
+    return None
+
+
+def _hook_title_top(crop_w: int, crop_h: int, branding: Optional[Dict]) -> int:
+    """Place the first title line just below the rendered top logo."""
+    branding = branding or {}
+    margin_percent = int(branding.get("top_logo_margin", 4) or 4)
+    margin = max(4, int(round(crop_h * max(1, min(18, margin_percent)) / 100)))
+    logo_path = Path(str(branding.get("top_logo_path") or ""))
+    if not (branding.get("top_logo_enabled") and logo_path.is_file()):
+        return margin
+    logo_w = max(32, int(round(crop_w * int(branding.get("top_logo_width", 46) or 46) / 100)))
+    image_size = _image_pixel_size(logo_path)
+    if image_size:
+        logo_h = max(1, int(round(logo_w * image_size[1] / image_size[0])))
+    else:
+        logo_h = max(1, int(round(crop_h * 0.12)))
+    gap = max(6, int(round(crop_h * 0.018)))
+    return margin + logo_h + gap
+
+
+def _fit_hook_font_size(line: str, base_size: int, available_width: int) -> int:
+    estimated = len(line) * base_size * 0.62
+    if not line or estimated <= available_width:
+        return base_size
+    return max(18, int(base_size * available_width / estimated))
+
+
+def _hook_title_ass_document(lines: List[str], width: int, height: int, duration: float, top: int) -> str:
+    """Build the on-video title: white first line, yellow second line, under the logo."""
+    phone_height = 240 * 16 / 9
+    first_size = max(18, round(height * 14 / phone_height))
+    second_size = max(20, round(height * 16 / phone_height))
+    side_margin = max(12, round(width * 0.06))
+    available = max(40, width - 2 * side_margin)
+    sizes = [
+        _fit_hook_font_size(lines[0], first_size if len(lines) > 1 else second_size, available),
+    ]
+    if len(lines) > 1:
+        sizes.append(_fit_hook_font_size(lines[1], second_size, available))
+    outline = max(2, round(height * 0.0035))
+    shadow = max(1, round(height * 0.002))
+    styles = []
+    events = []
+    cursor = max(1, int(top))
+    end = _ass_timestamp(max(0.1, duration))
+    style_names = ("HookWhite", "HookYellow")
+    colors = ("&H00FFFFFF", "&H004AE1FF")
+    for index, line in enumerate(lines[:2]):
+        style = style_names[min(index, 1)]
+        color = colors[0 if len(lines) == 1 else min(index, 1)]
+        size = sizes[index]
+        styles.append(
+            f"Style: {style},DejaVu Sans,{size},{color},{color},&H00000000,&H96000000,"
+            f"-1,-1,0,0,100,100,0,0,1,{outline},{shadow},8,{side_margin},{side_margin},{cursor},1"
+        )
+        events.append(
+            f"Dialogue: 0,0:00:00.00,{end},{style},,0,0,{cursor},,{_ass_escape(line)}"
+        )
+        cursor += max(1, round(size * 0.92))
+    header = [
+        "[Script Info]", "ScriptType: v4.00+", "WrapStyle: 2",
+        f"PlayResX: {width}", f"PlayResY: {height}", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
+        *styles, "", "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+        *events,
+    ]
+    return "\n".join(header) + "\n"
+
+
+def _write_hook_title_ass(
+    title: str, out_path: str, width: int, height: int, duration: float,
+    branding: Optional[Dict] = None, font_family: str = "DejaVu Sans",
+) -> Optional[str]:
+    lines = _hook_title_lines(title)
+    if not lines:
+        return None
+    if find_caption_font_file("DejaVu Sans") is None and find_caption_font_file(font_family) is None:
+        raise ValueError("DejaVu Sans is not installed, so the hook title cannot be drawn on the clip.")
+    document = _hook_title_ass_document(lines, width, height, duration, _hook_title_top(width, height, branding))
+    ass_path = os.path.splitext(out_path)[0] + ".hook.ass"
+    with open(ass_path, "w", encoding="utf-8-sig", newline="\n") as handle:
+        handle.write(document)
+    return ass_path
+
+
 def _ass_phrase(group: Dict, active_word: Optional[int], highlight: str) -> str:
     lines = []
     for line in group.get("token_lines") or []:
@@ -442,17 +577,14 @@ def _append_branding_overlays(
         follow_path = Path(branding["bottom_follow_path"])
         if follow_path.is_file():
             extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(follow_path.resolve())])
-            follow_w = max(48, int(round(crop_w * int(branding.get("bottom_follow_width", 78)) / 100)))
-            margin = max(4, int(round(crop_h * int(branding.get("bottom_follow_margin", 14)) / 100)))
-            follow_duration = max(3, min(5, int(branding.get("bottom_follow_duration", 4))))
-            start_at = max(0.0, float(duration) - float(follow_duration))
+            follow_w = max(48, int(round(crop_w * int(branding.get("bottom_follow_width", 67)) / 100)))
+            margin = max(4, int(round(crop_h * int(branding.get("bottom_follow_margin", 8)) / 100)))
             graph.append(
                 f"[{input_index}:v]scale={follow_w}:-1:flags=lanczos,format=rgba[brand_follow]"
             )
             next_label = "with_follow"
             graph.append(
-                f"[{label}][brand_follow]overlay=(W-w)/2:H-h-{margin}:format=auto:"
-                f"enable='gte(t\\,{start_at:.3f})'[{next_label}]"
+                f"[{label}][brand_follow]overlay=(W-w)/2:H-h-{margin}:format=auto[{next_label}]"
             )
             label = next_label
             input_index += 1
@@ -478,6 +610,7 @@ def crop_clip_local(
     branding_settings: Optional[Dict] = None,
     branding_selection: Optional[Dict] = None,
     branding_mode: str = "new",
+    hook_title: str = "",
 ) -> str:
     source_path = os.path.abspath(os.path.expanduser(source_path))
     out_path = os.path.abspath(os.path.expanduser(out_path))
@@ -522,6 +655,19 @@ def crop_clip_local(
         font_dir = _ffmpeg_escape_path(str(font_file.parent))
         subtitle_filter = f"subtitles='{escaped}':fontsdir='{font_dir}'"
 
+    title_path = _write_hook_title_ass(
+        hook_title or "", out_path, crop_w, crop_h, end_time - start_time,
+        branding=branding, font_family=caption_font_family,
+    )
+    title_filter = None
+    if title_path:
+        subtitle_paths.append(title_path)
+        title_font = find_caption_font_file("DejaVu Sans") or find_caption_font_file(caption_font_family)
+        title_filter = (
+            f"subtitles='{_ffmpeg_escape_path(title_path)}':"
+            f"fontsdir='{_ffmpeg_escape_path(str(title_font.parent))}'"
+        )
+
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg was not found. Install it and reopen the app.")
@@ -537,7 +683,7 @@ def crop_clip_local(
         "-ss", f"{start_time:.3f}", "-t", f"{duration:.3f}", "-i", source_path,
     ]
 
-    if framing == "full_blur" or needs_branding or subtitle_filter:
+    if framing == "full_blur" or needs_branding or subtitle_filter or title_filter:
         graph: List[str] = []
         if framing == "full_blur":
             blur = max(8, min(28, round(crop_h * 0.018)))
@@ -562,6 +708,9 @@ def crop_clip_local(
                 graph, current, crop_w=crop_w, crop_h=crop_h, duration=duration,
                 branding=branding, next_input_index=1,
             )
+        if title_filter:
+            graph.append(f"[{current}]{title_filter}[titled]")
+            current = "titled"
         cmd.extend(branding_inputs)
         cmd.extend(["-filter_complex", ";".join(graph), "-map", f"[{current}]"])
     else:
@@ -630,6 +779,7 @@ def crop_highlights_local(
                 source_path, float(highlight["start_time"]), float(highlight["end_time"]),
                 aspect_ratio, out_path, transcript_segments=transcript_segments,
                 captions=captions, framing=framing, cancel_event=cancel_event,
+                hook_title=str(highlight.get("hook_title") or highlight.get("title") or ""),
                 caption_position=caption_position,
                 caption_highlight_color=caption_highlight_color,
                 caption_font_size=caption_font_size,

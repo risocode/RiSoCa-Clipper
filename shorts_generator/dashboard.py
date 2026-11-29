@@ -83,8 +83,8 @@ RENDER_SETTINGS_PATH = AI_CONFIG_DIR / "dashboard-settings.json"
 DEFAULT_RENDER_SETTINGS = {
     "output_dir": str(Path(CLIP_OUTPUT_DIR).resolve()),
     "framing": "full_blur", "caption_position": "bottom", "caption_highlight_color": "yellow",
-    "caption_font_size": 44, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-    "caption_outline": 2, "caption_shadow": 2, "caption_margin": 34, "captions": True,
+    "caption_font_size": 50, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
+    "caption_outline": 1, "caption_shadow": 2, "caption_margin": 23, "captions": True,
     **DEFAULT_BRANDING_SETTINGS,
 }
 BRANDING_SETTING_KEYS = tuple(DEFAULT_BRANDING_SETTINGS.keys())
@@ -130,7 +130,7 @@ def _load_render_settings() -> dict:
         settings["caption_font_size"] = max(28, min(84, int(settings["caption_font_size"])))
         settings["caption_outline"] = max(1, min(8, int(settings["caption_outline"])))
         settings["caption_shadow"] = max(0, min(6, int(settings["caption_shadow"])))
-        settings["caption_margin"] = max(8, min(48, int(settings.get("caption_margin", 34))))
+        settings["caption_margin"] = max(8, min(48, int(settings.get("caption_margin", 23))))
     except (TypeError, ValueError):
         settings.update(DEFAULT_RENDER_SETTINGS)
     if settings.get("caption_font_family") not in available_caption_fonts():
@@ -580,8 +580,8 @@ def _import_legacy_output_history() -> None:
                        "aspect_ratio": "9:16", "quality": "2160", "captions": True,
                         "provider": "ollama", "model": selected_text_model(OLLAMA_MODEL),
                         "output_dir": str(output_root), "framing": "full_blur", "caption_position": "bottom",
-                        "caption_font_size": 44, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-                        "caption_outline": 2, "caption_shadow": 2,
+                        "caption_font_size": 50, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
+                        "caption_outline": 1, "caption_shadow": 2,
                        "caption_highlight_color": "yellow", "analysis_depth": "deep"}
             legacy_job = {
                 "id": job_id, "options": options, "status": "complete", "stage": "complete",
@@ -779,7 +779,7 @@ def _run_job(job: dict) -> None:
             caption_font_style=job["options"]["caption_font_style"],
             caption_outline=job["options"]["caption_outline"],
             caption_shadow=job["options"]["caption_shadow"],
-            caption_margin=job["options"].get("caption_margin", 34),
+            caption_margin=job["options"].get("caption_margin", 23),
             output_root=job["options"]["output_dir"],
             analysis_depth=job["options"].get("analysis_depth", "deep"),
             branding_settings=_branding_settings_from(job["options"]),
@@ -1316,11 +1316,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             updated = {
                 "output_dir": str(output_root), "framing": framing,
                 "caption_position": position, "caption_highlight_color": highlight_color,
-                "caption_font_size": bounded_int("caption_font_size", 44, 28, 84),
+                "caption_font_size": bounded_int("caption_font_size", 50, 28, 84),
                 "caption_font_family": family, "caption_font_style": style,
-                "caption_outline": bounded_int("caption_outline", 2, 1, 8),
+                "caption_outline": bounded_int("caption_outline", 1, 1, 8),
                 "caption_shadow": bounded_int("caption_shadow", 2, 0, 6),
-                "caption_margin": bounded_int("caption_margin", 34, 8, 48),
+                "caption_margin": bounded_int("caption_margin", 23, 8, 48),
                 "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                 **branding,
             }
@@ -1437,16 +1437,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 framing=options.get("framing", "full_blur"),
                 caption_position=options.get("caption_position", "bottom"),
                 caption_highlight_color=options.get("caption_highlight_color", "yellow"),
-                caption_font_size=options.get("caption_font_size", 44),
+                caption_font_size=options.get("caption_font_size", 50),
                 caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
                 caption_font_style=options.get("caption_font_style", "bold"),
-                caption_outline=options.get("caption_outline", 2),
+                caption_outline=options.get("caption_outline", 1),
                 caption_shadow=options.get("caption_shadow", 2),
-                caption_margin=options.get("caption_margin", 34),
+                caption_margin=options.get("caption_margin", 23),
                 vision_fn=_job_vision_function(options),
                 branding_settings=_branding_settings_from(options),
                 branding_selection=branding,
                 branding_mode=branding_mode,
+                hook_title=str((clip.get("upload_metadata") or {}).get("title") or clip.get("hook_title") or clip.get("title") or ""),
             )
             for suffix in (".srt", ".ass"):
                 sidecar = new_path.with_suffix(suffix)
@@ -1513,16 +1514,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 captions=bool(options.get("captions", True)), framing=options.get("framing", "full_blur"),
                 caption_position=options.get("caption_position", "bottom"),
                 caption_highlight_color=options.get("caption_highlight_color", "yellow"),
-                caption_font_size=options.get("caption_font_size", 44),
+                caption_font_size=options.get("caption_font_size", 50),
                 caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
                 caption_font_style=options.get("caption_font_style", "bold"),
-                caption_outline=options.get("caption_outline", 2),
+                caption_outline=options.get("caption_outline", 1),
                 caption_shadow=options.get("caption_shadow", 2),
-                caption_margin=options.get("caption_margin", 34),
+                caption_margin=options.get("caption_margin", 23),
                 vision_fn=_job_vision_function(options),
                 branding_settings=_branding_settings_from(options),
                 branding_selection=branding,
                 branding_mode="new",
+                hook_title=str(candidate.get("hook_title") or candidate.get("title") or ""),
             )
             for suffix in (".srt", ".ass"):
                 sidecar = out_path.with_suffix(suffix)
@@ -1613,7 +1615,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                        "caption_highlight_color": caption_highlight_color, "analysis_depth": analysis_depth,
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
-                       "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 34))),
+                       "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 23))),
                        "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT))),
                        **branding}
             self._create_job(options)
