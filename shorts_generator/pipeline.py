@@ -44,17 +44,18 @@ def _run_local(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
-    framing: str = "auto",
+    framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
-    caption_font_size: int = 52,
-    caption_font_family: str = "Arial",
+    caption_font_size: int = 44,
+    caption_font_family: str = "DejaVu Sans",
     caption_font_style: str = "bold",
-    caption_outline: int = 3,
-    caption_shadow: int = 1,
+    caption_outline: int = 2,
+    caption_shadow: int = 2,
     output_root: Optional[str] = None,
     analysis_depth: str = "deep",
     analysis_callback=None,
+    branding_settings: Optional[Dict] = None,
 ) -> Dict:
     root = Path(output_root or CLIP_OUTPUT_DIR).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -72,6 +73,7 @@ def _run_local(
             caption_shadow=caption_shadow,
             analysis_depth=analysis_depth,
             analysis_callback=analysis_callback,
+            branding_settings=branding_settings,
         )
     finally:
         # This directory was created for this exact run inside AI/Temp. Final clips have already been
@@ -256,16 +258,17 @@ def _run_local_in_workspace(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
-    framing: str = "auto",
+    framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
-    caption_font_size: int = 52,
-    caption_font_family: str = "Arial",
+    caption_font_size: int = 44,
+    caption_font_family: str = "DejaVu Sans",
     caption_font_style: str = "bold",
-    caption_outline: int = 3,
-    caption_shadow: int = 1,
+    caption_outline: int = 2,
+    caption_shadow: int = 2,
     analysis_depth: str = "deep",
     analysis_callback=None,
+    branding_settings: Optional[Dict] = None,
 ) -> Dict:
     from .local.clipper import crop_highlights_local, probe_video
     from .local.downloader import download_youtube_local
@@ -502,6 +505,7 @@ def _run_local_in_workspace(
         vision_fn=vision_fn,
         cancel_event=cancel_event,
         progress_callback=lambda p, i, n, m: emit("rendering", p, f"Clip {i} of {n}: {m}"),
+        branding_settings=branding_settings,
     )
 
     check_cancelled()
@@ -567,7 +571,7 @@ def generate_shorts(
     youtube_url: str,
     num_clips: int = 3,
     aspect_ratio: str = "9:16",
-    download_format: str = "720",
+    download_format: str = "2160",
     language: Optional[str] = None,
     mode: str = "api",
     captions: bool = False,
@@ -576,17 +580,18 @@ def generate_shorts(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
-    framing: str = "auto",
+    framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
-    caption_font_size: int = 52,
-    caption_font_family: str = "Arial",
+    caption_font_size: int = 44,
+    caption_font_family: str = "DejaVu Sans",
     caption_font_style: str = "bold",
-    caption_outline: int = 3,
-    caption_shadow: int = 1,
+    caption_outline: int = 2,
+    caption_shadow: int = 2,
     output_root: Optional[str] = None,
     analysis_depth: str = "deep",
     analysis_callback=None,
+    branding_settings: Optional[Dict] = None,
 ) -> Dict:
     """Run the full pipeline and return a structured result.
 
@@ -615,7 +620,7 @@ def generate_shorts(
     if analysis_depth not in {"fast", "balanced", "deep"}:
         raise ValueError("Choose Fast, Balanced, or Deep analysis.")
     if mode == "local":
-        provider = (llm_provider or LLM_PROVIDER or "openai").strip().lower()
+        provider = (llm_provider or LLM_PROVIDER or "ollama").strip().lower()
         if provider == "openai":
             require_openai_key()
         elif provider == "gemini":
@@ -642,6 +647,7 @@ def generate_shorts(
             output_root=output_root,
             analysis_depth=analysis_depth,
             analysis_callback=analysis_callback,
+            branding_settings=branding_settings,
         )
     if mode == "api":
         require_api_key()

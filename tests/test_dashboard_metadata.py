@@ -49,40 +49,48 @@ class DashboardMetadataTests(unittest.TestCase):
         self.assertGreaterEqual(job["overall_progress"], progressed)
 
     def test_editable_upload_fields_are_saved_to_the_upload_package(self):
-        with tempfile.TemporaryDirectory(dir=OUTPUT_ROOT) as output_folder:
-            job = {
-                "id": "test-job",
-                "status": "complete",
-                "output_folder": output_folder,
-                "options": {"url": "https://www.youtube.com/watch?v=sample"},
-                "result": {"shorts": [{
-                    "clip_url": str(Path(output_folder) / "clip.mp4"),
-                    "start_time": 5,
-                    "end_time": 20,
-                    "title": "Original title",
-                    "upload_metadata": {},
-                }]},
-            }
-            handler = object.__new__(DashboardHandler)
-            handler._read_json = Mock(return_value={"clips": [{
-                "index": 0,
-                "title": "Edited title",
-                "description": "Edited description",
-                "hashtags": ["#Chairs", "#Shorts"],
-                "thumbnail_hooks": ["Two Bad Chairs", "One Good Chair", "Wheel Snapped Off"],
-                "selected_thumbnail_hook": 1,
-            }]})
-            response = Mock()
-            handler._json = response
+        with tempfile.TemporaryDirectory() as root:
+            output_root = Path(root)
+            output_folder = output_root / "job-folder"
+            output_folder.mkdir()
+            original_root = dashboard.OUTPUT_ROOT
+            try:
+                dashboard.OUTPUT_ROOT = output_root
+                job = {
+                    "id": "test-job",
+                    "status": "complete",
+                    "output_folder": str(output_folder),
+                    "options": {"url": "https://www.youtube.com/watch?v=sample"},
+                    "result": {"shorts": [{
+                        "clip_url": str(output_folder / "clip.mp4"),
+                        "start_time": 5,
+                        "end_time": 20,
+                        "title": "Original title",
+                        "upload_metadata": {},
+                    }]},
+                }
+                handler = object.__new__(DashboardHandler)
+                handler._read_json = Mock(return_value={"clips": [{
+                    "index": 0,
+                    "title": "Edited title",
+                    "description": "Edited description",
+                    "hashtags": ["#Chairs", "#Shorts"],
+                    "thumbnail_hooks": ["Two Bad Chairs", "One Good Chair", "Wheel Snapped Off"],
+                    "selected_thumbnail_hook": 1,
+                }]})
+                response = Mock()
+                handler._json = response
 
-            handler._save_upload_metadata(job)
+                handler._save_upload_metadata(job)
 
-            response.assert_called_once()
-            self.assertEqual(response.call_args.args[0], 200)
-            saved = json.loads((Path(output_folder) / "upload_metadata.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["clips"][0]["title"], "Edited title")
-            self.assertEqual(saved["clips"][0]["hashtags"], ["#Chairs", "#Shorts"])
-            self.assertEqual(saved["clips"][0]["selected_thumbnail_hook"], 1)
+                response.assert_called_once()
+                self.assertEqual(response.call_args.args[0], 200)
+                saved = json.loads((output_folder / "upload_metadata.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["clips"][0]["title"], "Edited title")
+                self.assertEqual(saved["clips"][0]["hashtags"], ["#Chairs", "#Shorts"])
+                self.assertEqual(saved["clips"][0]["selected_thumbnail_hook"], 1)
+            finally:
+                dashboard.OUTPUT_ROOT = original_root
 
 
 if __name__ == "__main__":

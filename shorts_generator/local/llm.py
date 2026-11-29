@@ -236,7 +236,7 @@ def call_gemini_llm(prompt: str, model: str = None) -> str:
 
 def call_local_llm(prompt: str, model: str = None, cancel_event=None, provider: str = None) -> str:
     """Dispatch to the configured local LLM provider."""
-    selected_provider = (provider or LLM_PROVIDER or "openai").strip().lower()
+    selected_provider = (provider or LLM_PROVIDER or "ollama").strip().lower()
     if selected_provider == "openai":
         return call_openai_llm(prompt, model=model)
     if selected_provider == "gemini":

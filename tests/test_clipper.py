@@ -78,6 +78,7 @@ class ClipCaptionTests(unittest.TestCase):
                 [{"start": 5.0, "end": 6.0, "text": "I know the answer.", "words": words}],
                 5.0, 9.0, str(Path(tmp) / "short.mp4"), 608, 1080,
                 caption_position="bottom", highlight_color="red",
+                font_family="Arial",
             )
             ass = Path(caption_path).read_text(encoding="utf-8-sig")
         events = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
@@ -90,7 +91,7 @@ class ClipCaptionTests(unittest.TestCase):
         style = next(line for line in ass.splitlines() if line.startswith("Style: Default,"))
         fields = style.removeprefix("Style: Default,").split(",")
         self.assertEqual(fields[17], "2")  # Bottom Center is the default.
-        self.assertEqual(fields[1], "52")
+        self.assertEqual(fields[1], "44")
 
     def test_center_position_and_caption_style_settings_are_written_to_ass(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,6 +111,7 @@ class ClipCaptionTests(unittest.TestCase):
             caption_path = _write_clip_ass_captions(
                 [{"start": 10.0, "end": 12.0, "text": "A readable fallback caption."}],
                 10.0, 12.0, str(Path(tmp) / "short.mp4"), 608, 1080,
+                font_family="Arial", font_size=52,
             )
             ass = Path(caption_path).read_text(encoding="utf-8-sig")
         self.assertIn("Dialogue: 0,0:00:00.00,0:00:02.00", ass)

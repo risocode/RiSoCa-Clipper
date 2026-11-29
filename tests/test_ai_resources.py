@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,15 @@ from shorts_generator import dashboard
 
 
 class AIResourceTests(unittest.TestCase):
+    def test_windows_settings_stay_under_the_project_and_override_is_honored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"CLIPPER_CONFIG_DIR": directory}, clear=False):
+                self.assertEqual(ai_resources.resolve_ai_config_dir(), Path(directory).resolve())
+        with patch.object(ai_resources.os, "name", "nt"), patch.dict(os.environ, {"CLIPPER_CONFIG_DIR": ""}, clear=False):
+            resolved = ai_resources.resolve_ai_config_dir()
+        self.assertEqual(resolved, (ai_resources.AI_ROOT / "Config").resolve())
+        self.assertNotIn("clipper-state", resolved.as_posix())
+
     def test_central_store_paths_live_under_ai_root(self):
         self.assertEqual(ai_resources.OLLAMA_MODELS_DIR, ai_resources.AI_ROOT / "Models" / "Ollama")
         self.assertEqual(ai_resources.CACHE_PROCESSING, ai_resources.AI_ROOT / "Cache" / "Processing")

@@ -66,7 +66,7 @@ except ValueError as exc:
     raise RuntimeError("GEMINI_TIMEOUT_SECONDS must be numeric.") from exc
 if GEMINI_TIMEOUT_SECONDS <= 0:
     raise RuntimeError("GEMINI_TIMEOUT_SECONDS must be positive.")
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").strip().lower()
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
 
 
 def _ollama_base_url() -> str:
@@ -150,13 +150,39 @@ LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "auto")  # auto / cpu /
 LOCAL_OUTPUT_DIR = os.path.abspath(
     os.path.expanduser(os.getenv("LOCAL_OUTPUT_DIR", "output").strip() or "output")
 )
-_clip_output_value = os.path.expandvars(os.path.expanduser(
-    os.getenv("CLIP_OUTPUT_DIR", r"D:\Youtube Clips").strip() or r"D:\Youtube Clips"
-))
-_clip_output_path = Path(_clip_output_value)
-if not _clip_output_path.is_absolute():
-    _clip_output_path = AI_ROOT.parent / _clip_output_path
-CLIP_OUTPUT_DIR = str(_clip_output_path.resolve())
+_WINDOWS_DRIVE_PATH = re.compile(r"(^|[/\\])[A-Za-z]:[/\\]")
+
+
+def windows_style_path(value) -> bool:
+    """True for D:\\clips, D:/clips, UNC paths, and those paths joined onto a Linux folder."""
+    text = str(value or "").strip().strip('"')
+    return bool(_WINDOWS_DRIVE_PATH.search(text)) or text.startswith("\\\\") or text.startswith("//")
+
+
+def default_clip_output_dir() -> str:
+    if os.name == "nt":
+        return r"D:\Youtube Clips"
+    return "/workspace/risoca-ai/output"
+
+
+def resolve_clip_output_dir(value=None) -> Path:
+    """Absolute clip folder. Windows drive paths stay valid on Windows and are not joined on Linux."""
+    raw = str(value or "").strip().strip('"')
+    if os.name == "nt":
+        path = Path(os.path.expandvars(os.path.expanduser(raw or default_clip_output_dir())))
+        if not path.is_absolute():
+            raise ValueError("Output folder must be an absolute path, such as D:\\Youtube Clips.")
+        return path.resolve()
+    if not raw or windows_style_path(raw):
+        path = Path(default_clip_output_dir())
+    else:
+        path = Path(os.path.expandvars(os.path.expanduser(raw)))
+        if not path.is_absolute() or windows_style_path(path.name) or windows_style_path(str(path)):
+            path = Path(default_clip_output_dir())
+    return path.resolve()
+
+
+CLIP_OUTPUT_DIR = str(resolve_clip_output_dir(os.getenv("CLIP_OUTPUT_DIR", "")))
 LOCAL_CACHE_DIR = os.path.abspath(
     os.path.expanduser(
         os.getenv("LOCAL_CACHE_DIR", str(CACHE_PROCESSING)).strip()

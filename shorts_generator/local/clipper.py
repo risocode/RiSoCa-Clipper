@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from ..branding import public_branding_meta, select_clip_branding
 from ..config import LOCAL_OUTPUT_DIR
 from .reframing import estimate_subject_crop
 
@@ -261,8 +262,8 @@ def _ass_phrase(group: Dict, active_word: Optional[int], highlight: str) -> str:
 def _write_clip_ass_captions(
     transcript_segments: List[Dict], start_time: float, end_time: float, out_path: str,
     width: int, height: int, caption_position: str = "bottom", highlight_color: str = "yellow",
-    font_size: int = 52, font_family: str = "Arial", font_style: str = "bold",
-    outline: int = 3, shadow: int = 1,
+    font_size: int = 44, font_family: str = "DejaVu Sans", font_style: str = "bold",
+    outline: int = 2, shadow: int = 2,
 ) -> str:
     if not find_caption_font_file(font_family):
         raise ValueError(f"The selected caption font '{font_family}' is not installed on the rendering server. Choose an available font in Settings.")
@@ -401,26 +402,86 @@ def _run_ffmpeg(
             process.stdout.close()
 
 
+def _ffmpeg_escape_path(path: str) -> str:
+    return os.path.abspath(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+def _append_branding_overlays(
+    graph: List[str],
+    current_label: str,
+    *,
+    crop_w: int,
+    crop_h: int,
+    duration: float,
+    branding: Dict,
+    next_input_index: int,
+) -> tuple[str, List[str], int]:
+    """Append top-logo / bottom-follow overlays after framing and captions."""
+    extra_inputs: List[str] = []
+    label = current_label
+    input_index = next_input_index
+
+    if branding.get("top_logo_enabled") and branding.get("top_logo_path"):
+        logo_path = Path(branding["top_logo_path"])
+        if logo_path.is_file():
+            extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(logo_path.resolve())])
+            logo_w = max(32, int(round(crop_w * int(branding.get("top_logo_width", 42)) / 100)))
+            opacity = max(0.05, min(1.0, int(branding.get("top_logo_opacity", 92)) / 100))
+            margin = max(4, int(round(crop_h * int(branding.get("top_logo_margin", 3)) / 100)))
+            graph.append(
+                f"[{input_index}:v]scale={logo_w}:-1:flags=lanczos,format=rgba,"
+                f"colorchannelmixer=aa={opacity:.3f}[brand_logo]"
+            )
+            next_label = "with_logo"
+            graph.append(f"[{label}][brand_logo]overlay=(W-w)/2:{margin}:format=auto[{next_label}]")
+            label = next_label
+            input_index += 1
+
+    if branding.get("bottom_follow_enabled") and branding.get("bottom_follow_path"):
+        follow_path = Path(branding["bottom_follow_path"])
+        if follow_path.is_file():
+            extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(follow_path.resolve())])
+            follow_w = max(48, int(round(crop_w * int(branding.get("bottom_follow_width", 78)) / 100)))
+            margin = max(4, int(round(crop_h * int(branding.get("bottom_follow_margin", 14)) / 100)))
+            follow_duration = max(3, min(5, int(branding.get("bottom_follow_duration", 4))))
+            start_at = max(0.0, float(duration) - float(follow_duration))
+            graph.append(
+                f"[{input_index}:v]scale={follow_w}:-1:flags=lanczos,format=rgba[brand_follow]"
+            )
+            next_label = "with_follow"
+            graph.append(
+                f"[{label}][brand_follow]overlay=(W-w)/2:H-h-{margin}:format=auto:"
+                f"enable='gte(t\\,{start_at:.3f})'[{next_label}]"
+            )
+            label = next_label
+            input_index += 1
+
+    return label, extra_inputs, input_index
+
+
 def crop_clip_local(
     source_path: str, start_time: float, end_time: float, aspect_ratio: str,
     out_path: str, transcript_segments: Optional[List[Dict]] = None,
-    captions: bool = False, framing: str = "auto", cancel_event=None,
+    captions: bool = False, framing: str = "full_blur", cancel_event=None,
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
-    caption_font_size: int = 52,
-    caption_font_family: str = "Arial",
+    caption_font_size: int = 44,
+    caption_font_family: str = "DejaVu Sans",
     caption_font_style: str = "bold",
-    caption_outline: int = 3,
-    caption_shadow: int = 1,
+    caption_outline: int = 2,
+    caption_shadow: int = 2,
     vision_fn=None,
     framing_callback: Optional[Callable[[Dict], None]] = None,
     progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
+    branding_settings: Optional[Dict] = None,
+    branding_selection: Optional[Dict] = None,
+    branding_mode: str = "new",
 ) -> str:
     source_path = os.path.abspath(os.path.expanduser(source_path))
     out_path = os.path.abspath(os.path.expanduser(out_path))
     source = probe_video(source_path)
     crop_w, crop_h = _crop_dimensions(source["width"], source["height"], aspect_ratio)
-    framing = framing if framing in {"auto", "left", "center", "right", "full_blur"} else "auto"
+    framing = framing if framing in {"auto", "left", "center", "right", "full_blur"} else "full_blur"
     if framing == "full_blur":
         reframe = {"method": "full landscape with blurred shadow background", "warning": "", "tracked_subjects": 0}
         crop_x = None
@@ -432,8 +493,13 @@ def crop_clip_local(
         crop_x = {"left": "0", "center": "(iw-ow)/2", "right": "iw-ow"}[framing]
     if framing_callback:
         framing_callback(reframe)
-    # The full-frame option fits the untouched source over a dim, blurred fill.
-    filters = [] if framing == "full_blur" else [f"crop={crop_w}:{crop_h}:{crop_x}:0"]
+
+    branding = branding_selection or select_clip_branding(
+        branding_settings, previous=None, mode=branding_mode or "new",
+    )
+    # Resolved selection is attached for callers that inspect framing_callback-like side channels.
+    reframe["branding"] = public_branding_meta(branding)
+
     subtitle_paths = []
     subtitle_filter = None
     if captions and transcript_segments is not None:
@@ -447,42 +513,62 @@ def crop_clip_local(
             outline=caption_outline, shadow=caption_shadow,
         )
         subtitle_paths.append(styled_subtitles)
-        escaped = os.path.abspath(styled_subtitles).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+        escaped = _ffmpeg_escape_path(styled_subtitles)
         font_file = find_caption_font_file(caption_font_family)
         if font_file is None:
             raise ValueError(f"The selected caption font '{caption_font_family}' is not installed.")
-        font_dir = str(font_file.parent).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+        font_dir = _ffmpeg_escape_path(str(font_file.parent))
         subtitle_filter = f"subtitles='{escaped}':fontsdir='{font_dir}'"
-        if framing != "full_blur":
-            filters.append(subtitle_filter)
+
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg was not found. Install it and reopen the app.")
     duration = end_time - start_time
+    needs_branding = bool(
+        (branding.get("top_logo_enabled") and branding.get("top_logo_path"))
+        or (branding.get("bottom_follow_enabled") and branding.get("bottom_follow_path"))
+    )
+
+    # Keep -ss/-t as input options on the source so later branding -i args do not steal them.
     cmd = [
         ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-        "-ss", f"{start_time:.3f}", "-i", source_path, "-t", f"{duration:.3f}",
+        "-ss", f"{start_time:.3f}", "-t", f"{duration:.3f}", "-i", source_path,
     ]
-    if framing == "full_blur":
-        blur = max(8, min(28, round(crop_h * 0.018)))
-        graph = [
-            "[0:v]split=2[background_source][foreground_source]",
-            f"[background_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=increase,crop={crop_w}:{crop_h},boxblur={blur}:2,eq=brightness=-0.20:saturation=0.70[background]",
-            f"[foreground_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=decrease:flags=lanczos[foreground]",
-            "[background][foreground]overlay=(W-w)/2:(H-h)/2:shortest=1[framed]",
-        ]
-        if subtitle_filter:
-            graph.append(f"[framed]{subtitle_filter}[vout]")
-            video_map = "[vout]"
+
+    if framing == "full_blur" or needs_branding or subtitle_filter:
+        graph: List[str] = []
+        if framing == "full_blur":
+            blur = max(8, min(28, round(crop_h * 0.018)))
+            graph.extend([
+                "[0:v]split=2[background_source][foreground_source]",
+                f"[background_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=increase,crop={crop_w}:{crop_h},boxblur={blur}:2,eq=brightness=-0.20:saturation=0.70[background]",
+                f"[foreground_source]scale={crop_w}:{crop_h}:force_original_aspect_ratio=decrease:flags=lanczos[foreground]",
+                "[background][foreground]overlay=(W-w)/2:(H-h)/2:shortest=1[framed]",
+            ])
+            current = "framed"
         else:
-            video_map = "[framed]"
-        cmd.extend(["-filter_complex", ";".join(graph), "-map", video_map])
+            graph.append(f"[0:v]crop={crop_w}:{crop_h}:{crop_x}:0[framed]")
+            current = "framed"
+
+        if subtitle_filter:
+            graph.append(f"[{current}]{subtitle_filter}[captioned]")
+            current = "captioned"
+
+        branding_inputs: List[str] = []
+        if needs_branding:
+            current, branding_inputs, _ = _append_branding_overlays(
+                graph, current, crop_w=crop_w, crop_h=crop_h, duration=duration,
+                branding=branding, next_input_index=1,
+            )
+        cmd.extend(branding_inputs)
+        cmd.extend(["-filter_complex", ";".join(graph), "-map", f"[{current}]"])
     else:
-        cmd.extend(["-vf", ",".join(filters), "-map", "0:v:0"])
+        cmd.extend(["-vf", f"crop={crop_w}:{crop_h}:{crop_x}:0", "-map", "0:v:0"])
+
     cmd.extend([
         "-c:v", "libx264", "-preset", "medium", "-crf", "18",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-        "-map", "0:a:0?", "-movflags", "+faststart", out_path,
+        "-map", "0:a:0?", "-t", f"{duration:.3f}", "-movflags", "+faststart", out_path,
     ])
     try:
         _run_ffmpeg(cmd, duration, cancel_event=cancel_event, progress_callback=progress_callback)
@@ -501,16 +587,17 @@ def crop_clip_local(
 def crop_highlights_local(
     source_path: str, highlights: List[Dict], aspect_ratio: str = "9:16",
     out_dir: Optional[str] = None, transcript_segments: Optional[List[Dict]] = None,
-    captions: bool = False, framing: str = "auto", cancel_event=None,
+    captions: bool = False, framing: str = "full_blur", cancel_event=None,
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
-    caption_font_size: int = 52,
-    caption_font_family: str = "Arial",
+    caption_font_size: int = 44,
+    caption_font_family: str = "DejaVu Sans",
     caption_font_style: str = "bold",
-    caption_outline: int = 3,
-    caption_shadow: int = 1,
+    caption_outline: int = 2,
+    caption_shadow: int = 2,
     vision_fn=None,
     progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
+    branding_settings: Optional[Dict] = None,
 ) -> List[Dict]:
     out_dir = os.path.abspath(os.path.expanduser(out_dir or LOCAL_OUTPUT_DIR))
     os.makedirs(out_dir, exist_ok=True)
@@ -535,6 +622,7 @@ def crop_highlights_local(
                 progress_callback(total_percent, _index, count, message)
         try:
             render_info = {}
+            branding = select_clip_branding(branding_settings, mode="new")
             crop_clip_local(
                 source_path, float(highlight["start_time"]), float(highlight["end_time"]),
                 aspect_ratio, out_path, transcript_segments=transcript_segments,
@@ -549,9 +637,17 @@ def crop_highlights_local(
                 vision_fn=vision_fn,
                 framing_callback=lambda info: render_info.update(info),
                 progress_callback=clip_progress,
+                branding_settings=branding_settings,
+                branding_selection=branding,
+                branding_mode="new",
             )
-            result = {**highlight, "clip_url": out_path, "video_info": probe_video(out_path),
-                      "framing_info": render_info}
+            result = {
+                **highlight,
+                "clip_url": out_path,
+                "video_info": probe_video(out_path),
+                "framing_info": {key: value for key, value in render_info.items() if key != "branding"},
+                "branding": public_branding_meta(branding),
+            }
             caption_path = os.path.splitext(out_path)[0] + ".srt"
             if captions and os.path.exists(caption_path):
                 result["captions_path"] = caption_path

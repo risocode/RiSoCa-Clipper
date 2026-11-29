@@ -21,7 +21,7 @@ import requests
 from .config import (
     CLIP_OUTPUT_DIR, GEMINI_API_KEY, GEMINI_MODEL, LLM_PROVIDER, LOCAL_OUTPUT_DIR,
     OLLAMA_BASE_URL, OLLAMA_HTTP_HEADERS, OLLAMA_MODEL, OLLAMA_VISION_MODEL, OPENAI_API_KEY, OPENAI_MODEL,
-    require_gemini_key, require_openai_key,
+    require_gemini_key, require_openai_key, resolve_clip_output_dir,
 )
 from .ai_resources import (
     AI_CONFIG_DIR, AI_LOGS_DIR, AI_ROOT, AI_TEMP_DIR, PROJECT_ROOT, CACHE_PROCESSING,
@@ -32,6 +32,11 @@ from .ai_resources import (
 )
 from .pipeline import generate_shorts
 from .highlights import MIN_CLIP_SECONDS, ensure_minimum_clip_duration, validate_clip_count
+from .branding import (
+    DEFAULT_BRANDING_SETTINGS, branding_combinations, discover_branding_assets,
+    normalize_branding_settings, public_branding_meta,
+    resolve_asset_file, select_clip_branding,
+)
 from .local.clipper import (
     CAPTION_FONT_CHOICES, CAPTION_FONT_STYLES, available_caption_fonts,
     crop_clip_local, find_caption_font_file, probe_video,
@@ -77,17 +82,22 @@ LEGACY_OUTPUT_ROOT = (PROJECT_ROOT / "Output" / "Clips").resolve()
 RENDER_SETTINGS_PATH = AI_CONFIG_DIR / "dashboard-settings.json"
 DEFAULT_RENDER_SETTINGS = {
     "output_dir": str(Path(CLIP_OUTPUT_DIR).resolve()),
-    "framing": "auto", "caption_position": "bottom", "caption_highlight_color": "yellow",
-    "caption_font_size": 52, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-    "caption_outline": 3, "caption_shadow": 1, "captions": True,
+    "framing": "full_blur", "caption_position": "bottom", "caption_highlight_color": "yellow",
+    "caption_font_size": 44, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
+    "caption_outline": 2, "caption_shadow": 2, "captions": True,
+    **DEFAULT_BRANDING_SETTINGS,
 }
+BRANDING_SETTING_KEYS = tuple(DEFAULT_BRANDING_SETTINGS.keys())
 
 
 def _absolute_output_path(value) -> Path:
-    path = Path(str(value or "")).expanduser()
-    if not path.is_absolute():
-        raise ValueError("Output folder must be an absolute path, such as D:\\Youtube Clips.")
-    return path.resolve()
+    try:
+        return resolve_clip_output_dir(value)
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            "Output folder must be an absolute path, such as D:\\Youtube Clips on Windows "
+            "or /workspace/risoca-ai/output on the RunPod server."
+        ) from exc
 
 
 def _fallback_caption_font() -> str:
@@ -113,7 +123,7 @@ def _load_render_settings() -> dict:
     if settings.get("caption_position") not in {"bottom", "center"}:
         settings["caption_position"] = "bottom"
     if settings.get("framing") not in {"auto", "left", "center", "right", "full_blur"}:
-        settings["framing"] = "auto"
+        settings["framing"] = "full_blur"
     if settings.get("caption_font_style") not in CAPTION_FONT_STYLES:
         settings["caption_font_style"] = "bold"
     try:
@@ -125,6 +135,8 @@ def _load_render_settings() -> dict:
     if settings.get("caption_font_family") not in available_caption_fonts():
         settings["caption_font_family"] = _fallback_caption_font()
     settings["captions"] = bool(settings.get("captions", True))
+    branding = normalize_branding_settings(settings)
+    settings.update(branding)
     return settings
 
 
@@ -133,7 +145,13 @@ OUTPUT_ROOT = Path(RENDER_SETTINGS["output_dir"]).resolve()
 RENDER_SETTING_KEYS = (
     "framing", "caption_position", "caption_highlight_color", "caption_font_size",
     "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "captions",
+    *BRANDING_SETTING_KEYS,
 )
+
+
+def _branding_settings_from(options: Optional[dict] = None) -> dict:
+    source = options if isinstance(options, dict) else RENDER_SETTINGS
+    return normalize_branding_settings({key: source.get(key) for key in BRANDING_SETTING_KEYS})
 
 
 def _options_with_current_render_settings(job_options: dict) -> dict:
@@ -397,6 +415,7 @@ def _clip_records(job: dict) -> list[dict]:
             "hook": clip.get("hook", clip.get("hook_sentence", "")),
             "main_event": clip.get("main_event", ""), "payoff": clip.get("payoff", ""),
             "framing_info": clip.get("framing_info", {}),
+            "branding": public_branding_meta(clip.get("branding")),
             "evidence": clip.get("source_evidence", clip.get("evidence", [])),
             "accepted": bool(upload.get("accepted", True)),
             "source_index": source_index,
@@ -557,11 +576,11 @@ def _import_legacy_output_history() -> None:
             finished = max(timestamps)
             started = min(timestamps)
             options = {"url": str(package.get("source_url") or ""), "num_clips": len(shorts),
-                       "aspect_ratio": "9:16", "quality": "1080", "captions": True,
+                       "aspect_ratio": "9:16", "quality": "2160", "captions": True,
                         "provider": "ollama", "model": selected_text_model(OLLAMA_MODEL),
-                        "output_dir": str(output_root), "framing": "center", "caption_position": "bottom",
-                        "caption_font_size": 52, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-                        "caption_outline": 3, "caption_shadow": 1,
+                        "output_dir": str(output_root), "framing": "full_blur", "caption_position": "bottom",
+                        "caption_font_size": 44, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
+                        "caption_outline": 2, "caption_shadow": 2,
                        "caption_highlight_color": "yellow", "analysis_depth": "deep"}
             legacy_job = {
                 "id": job_id, "options": options, "status": "complete", "stage": "complete",
@@ -761,6 +780,7 @@ def _run_job(job: dict) -> None:
             caption_shadow=job["options"]["caption_shadow"],
             output_root=job["options"]["output_dir"],
             analysis_depth=job["options"].get("analysis_depth", "deep"),
+            branding_settings=_branding_settings_from(job["options"]),
             analysis_callback=lambda analysis: _event(
                 job, "finding_highlights" if "candidates_discovered" in analysis else "analyzing_video",
                 None, analysis.get("message", "Updating analysis results"), analysis,
@@ -960,12 +980,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if route == "/api/settings":
             output_available = OUTPUT_ROOT.is_dir()
+            assets = discover_branding_assets()
             self._json(200, {
                 "settings": dict(RENDER_SETTINGS), "output_dir": str(OUTPUT_ROOT),
                 "output_available": output_available,
                 "output_message": "Ready" if output_available else f"Output folder is unavailable: {OUTPUT_ROOT}. Choose an available folder and save Settings.",
                 "available_fonts": available_caption_fonts(),
+                "branding_assets": assets,
+                "branding_combinations": branding_combinations(),
             })
+            return
+        branding_asset = re.fullmatch(r"/api/branding/assets/(top_logo|bottom_follow)/([^/]+)", route)
+        if branding_asset:
+            kind, filename = branding_asset.group(1), unquote(branding_asset.group(2))
+            path = resolve_asset_file(kind, filename)
+            if path is None:
+                self._json(404, {"error": "Branding asset not found."})
+                return
+            content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            self._send(200, path.read_bytes(), content_type)
             return
         if route == "/api/history":
             _import_legacy_output_history()
@@ -1101,6 +1134,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._allowed_local_request():
             return
         route = urlparse(self.path).path
+        if route == "/api/ai/clear-cache":
+            with LOCK:
+                active = bool(ACTIVE_JOB)
+            if active:
+                self._json(409, {"error": "Wait for the running job to finish before clearing caches."})
+                return
+            try:
+                cleared = _clear_safe_ai_caches()
+            except (OSError, RuntimeError) as exc:
+                self._json(500, {"error": str(exc)})
+                return
+            append_ai_log(time.strftime("%Y-%m-%d %H:%M:%S"), "ai-cache", f"Cleared {format_bytes(cleared)} of regenerable cache files")
+            self._json(200, {"ok": True, "cleared_bytes": cleared, "cleared_display": format_bytes(cleared)})
+            return
         if route == "/api/settings":
             self._render_settings_action()
             return
@@ -1249,37 +1296,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError(f"{name.replace('_', ' ').capitalize()} must be between {low} and {high}.")
                 return value
 
+            branding_body = {key: body.get(key, RENDER_SETTINGS.get(key)) for key in BRANDING_SETTING_KEYS}
+            branding = normalize_branding_settings(branding_body)
+            assets = discover_branding_assets()
+            for kind, version_key in (
+                ("top_logo", "branding_top_logo_version"),
+                ("bottom_follow", "branding_bottom_follow_version"),
+            ):
+                choice = str(branding[version_key]).strip().casefold()
+                if choice in {"", "random", "auto"}:
+                    continue
+                labels = {f"v{item['version']}" for item in assets[kind]}
+                names = {item["filename"].casefold() for item in assets[kind]}
+                if choice not in labels and choice not in names:
+                    raise ValueError(f"Choose Random or an available {kind.replace('_', ' ')} version.")
+
             updated = {
                 "output_dir": str(output_root), "framing": framing,
                 "caption_position": position, "caption_highlight_color": highlight_color,
-                "caption_font_size": bounded_int("caption_font_size", 52, 28, 84),
+                "caption_font_size": bounded_int("caption_font_size", 44, 28, 84),
                 "caption_font_family": family, "caption_font_style": style,
-                "caption_outline": bounded_int("caption_outline", 3, 1, 8),
-                "caption_shadow": bounded_int("caption_shadow", 1, 0, 6),
+                "caption_outline": bounded_int("caption_outline", 2, 1, 8),
+                "caption_shadow": bounded_int("caption_shadow", 2, 0, 6),
                 "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
+                **branding,
             }
             _save_render_settings(updated)
             RENDER_SETTINGS = updated
             OUTPUT_ROOT = output_root
-            self._json(200, {"ok": True, "settings": dict(RENDER_SETTINGS), "output_dir": str(OUTPUT_ROOT),
-                             "output_available": True, "available_fonts": available_caption_fonts()})
+            self._json(200, {
+                "ok": True, "settings": dict(RENDER_SETTINGS), "output_dir": str(OUTPUT_ROOT),
+                "output_available": True, "available_fonts": available_caption_fonts(),
+                "branding_assets": assets, "branding_combinations": branding_combinations(),
+            })
+            return
         except (ValueError, TypeError, OSError, json.JSONDecodeError) as exc:
             self._json(400, {"error": str(exc)[:500]})
             return
-
-        if route == "/api/ai/clear-cache":
-            with LOCK:
-                active = bool(ACTIVE_JOB)
-            if active:
-                self._json(409, {"error": "Wait for the running job to finish before clearing caches."})
-                return
-            try:
-                cleared = _clear_safe_ai_caches()
-            except (OSError, RuntimeError) as exc:
-                self._json(500, {"error": str(exc)})
-                return
-            append_ai_log(time.strftime("%Y-%m-%d %H:%M:%S"), "ai-cache", f"Cleared {format_bytes(cleared)} of regenerable cache files")
-            self._json(200, {"ok": True, "cleared_bytes": cleared, "cleared_display": format_bytes(cleared)})
 
     def _save_upload_metadata(self, job: dict):
         if job.get("status") != "complete":
@@ -1367,18 +1420,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             created.append(new_path)
             options = _options_with_current_render_settings(job.get("options"))
             transcript_segments = (job["result"].get("transcript") or {}).get("segments", [])
+            branding_mode = str(body.get("branding_mode", "retain")).strip().lower()
+            if branding_mode not in {"retain", "reroll", "new"}:
+                branding_mode = "retain"
+            branding = select_clip_branding(
+                _branding_settings_from(options),
+                previous=clip.get("branding"),
+                mode=branding_mode,
+            )
             crop_clip_local(
                 str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(new_path),
                 transcript_segments=transcript_segments, captions=bool(options.get("captions", True)),
-                framing=options.get("framing", "auto"),
+                framing=options.get("framing", "full_blur"),
                 caption_position=options.get("caption_position", "bottom"),
                 caption_highlight_color=options.get("caption_highlight_color", "yellow"),
-                caption_font_size=options.get("caption_font_size", 52),
-                caption_font_family=options.get("caption_font_family", "Arial"),
+                caption_font_size=options.get("caption_font_size", 44),
+                caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
                 caption_font_style=options.get("caption_font_style", "bold"),
-                caption_outline=options.get("caption_outline", 3),
-                caption_shadow=options.get("caption_shadow", 1),
+                caption_outline=options.get("caption_outline", 2),
+                caption_shadow=options.get("caption_shadow", 2),
                 vision_fn=_job_vision_function(options),
+                branding_settings=_branding_settings_from(options),
+                branding_selection=branding,
+                branding_mode=branding_mode,
             )
             for suffix in (".srt", ".ass"):
                 sidecar = new_path.with_suffix(suffix)
@@ -1386,7 +1450,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     created.append(sidecar)
             updated = {**clip, "start_time": start, "end_time": end,
                        "duration": round(end - start, 2), "clip_url": str(new_path),
-                       "video_info": probe_video(str(new_path))}
+                       "video_info": probe_video(str(new_path)),
+                       "branding": public_branding_meta(branding)}
             if options.get("captions"):
                 srt = new_path.with_suffix(".srt")
                 ass = new_path.with_suffix(".ass")
@@ -1436,25 +1501,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
             out_path = folder / f"alternative_{len(result.get('shorts', [])) + 1:02d}_{uuid.uuid4().hex[:6]}.mp4"
             created.append(out_path)
             options = _options_with_current_render_settings(job.get("options"))
+            branding = select_clip_branding(_branding_settings_from(options), mode="new")
             crop_clip_local(
                 str(source_path), float(candidate["start_time"]), float(candidate["end_time"]),
                 options.get("aspect_ratio", "9:16"), str(out_path),
                 transcript_segments=(result.get("transcript") or {}).get("segments", []),
-                captions=bool(options.get("captions", True)), framing=options.get("framing", "auto"),
+                captions=bool(options.get("captions", True)), framing=options.get("framing", "full_blur"),
                 caption_position=options.get("caption_position", "bottom"),
                 caption_highlight_color=options.get("caption_highlight_color", "yellow"),
-                caption_font_size=options.get("caption_font_size", 52),
-                caption_font_family=options.get("caption_font_family", "Arial"),
+                caption_font_size=options.get("caption_font_size", 44),
+                caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
                 caption_font_style=options.get("caption_font_style", "bold"),
-                caption_outline=options.get("caption_outline", 3),
-                caption_shadow=options.get("caption_shadow", 1),
+                caption_outline=options.get("caption_outline", 2),
+                caption_shadow=options.get("caption_shadow", 2),
                 vision_fn=_job_vision_function(options),
+                branding_settings=_branding_settings_from(options),
+                branding_selection=branding,
+                branding_mode="new",
             )
             for suffix in (".srt", ".ass"):
                 sidecar = out_path.with_suffix(suffix)
                 if sidecar.exists():
                     created.append(sidecar)
-            clip = {**candidate, "clip_url": str(out_path), "video_info": probe_video(str(out_path))}
+            clip = {
+                **candidate, "clip_url": str(out_path), "video_info": probe_video(str(out_path)),
+                "branding": public_branding_meta(branding),
+            }
             if options.get("captions"):
                 srt, ass = out_path.with_suffix(".srt"), out_path.with_suffix(".ass")
                 clip["captions_path"] = str(srt) if srt.is_file() else None
@@ -1527,13 +1599,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             shadow = int(body.get("caption_shadow", RENDER_SETTINGS["caption_shadow"]))
             if not 28 <= font_size <= 84 or not 1 <= outline <= 8 or not 0 <= shadow <= 6:
                 raise ValueError("Caption size, outline, or shadow is outside the available range.")
+            branding = normalize_branding_settings({
+                key: body.get(key, RENDER_SETTINGS.get(key)) for key in BRANDING_SETTING_KEYS
+            })
             options = {"url": url, "num_clips": clips, "aspect_ratio": aspect,
                        "quality": quality, "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                        "provider": provider, "model": model, "framing": framing, "caption_position": caption_position,
                        "caption_highlight_color": caption_highlight_color, "analysis_depth": analysis_depth,
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
-                       "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT)))}
+                       "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT))),
+                       **branding}
             self._create_job(options)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._json(400, {"error": str(exc)})

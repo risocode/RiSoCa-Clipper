@@ -31,8 +31,8 @@ def main() -> int:
     parser.add_argument("--analysis-depth", choices=["fast", "balanced", "deep"], default="deep",
                         help="Local highlight research depth (default: deep).")
     parser.add_argument("--aspect-ratio", default="9:16", help="Output aspect ratio (default: 9:16)")
-    parser.add_argument("--format", choices=["360", "480", "720", "1080", "1440", "2160"], default="1080",
-                        help="Maximum source height to download (default: 1080; 2160 is up to 4K).")
+    parser.add_argument("--format", choices=["360", "480", "720", "1080", "1440", "2160"], default="2160",
+                        help="Maximum source height to download (default: 2160 / up to 4K).")
     parser.add_argument("--language", default=None, help="Force Whisper language code, e.g. 'en' (default: auto-detect)")
     parser.add_argument("--output-json", default=None, help="Write the full result JSON to this path")
     parser.add_argument(

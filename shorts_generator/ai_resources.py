@@ -23,6 +23,31 @@ def _configured_path(name: str, default: Path) -> Path:
 AI_ROOT = _configured_path("CLIPPER_AI_ROOT", PROJECT_ROOT / "AI")
 MODELS_ROOT = AI_ROOT / "Models"
 OLLAMA_MODELS_DIR = _configured_path("OLLAMA_MODELS_DIR", MODELS_ROOT / "Ollama")
+PERSISTENT_CONFIG_DIR = Path("/workspace/risoca-ai/clipper-state/Config")
+
+
+def resolve_ai_config_dir() -> Path:
+    """Dashboard and AI settings.
+
+    Windows keeps project AI/Config. On RunPod, settings stay under the
+    persistent clipper-state Config directory instead of container-local /opt.
+    """
+    override = os.getenv("CLIPPER_CONFIG_DIR", "").strip()
+    if override:
+        path = Path(os.path.expandvars(os.path.expanduser(override)))
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        return path.resolve()
+    if os.name != "nt":
+        try:
+            if PERSISTENT_CONFIG_DIR.parent.is_dir():
+                PERSISTENT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+                return PERSISTENT_CONFIG_DIR.resolve()
+        except OSError:
+            pass
+    return (AI_ROOT / "Config").resolve()
+
+
 def _find_ollama_executable() -> Path:
     configured = os.getenv("OLLAMA_EXE", "").strip()
     candidates = [Path(configured).expanduser()] if configured else []
@@ -52,7 +77,7 @@ CACHE_TRANSCRIPTION = CACHE_ROOT / "Transcription"
 CACHE_PROCESSING = CACHE_ROOT / "Processing"
 AI_LOGS_DIR = AI_ROOT / "Logs"
 AI_TEMP_DIR = AI_ROOT / "Temp"
-AI_CONFIG_DIR = AI_ROOT / "Config"
+AI_CONFIG_DIR = resolve_ai_config_dir()
 OLLAMA_CONFIG_PATH = AI_CONFIG_DIR / "ollama.json"
 MODELS_CONFIG_PATH = AI_CONFIG_DIR / "models.json"
 AI_SETTINGS_PATH = AI_CONFIG_DIR / "ai-settings.json"
