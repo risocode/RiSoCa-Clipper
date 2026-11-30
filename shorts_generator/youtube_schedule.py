@@ -1,0 +1,296 @@
+"""YouTube fields and hourly publishing for finished clips.
+
+Credentials stay in the environment or in the ignored AI config folder.
+This module never returns those values.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from .ai_resources import AI_CONFIG_DIR
+
+
+YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_CATEGORY_GAMING = "20"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+UPLOAD_START_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+TOKEN_PATH = AI_CONFIG_DIR / "youtube-oauth.json"
+_oauth_state = {"value": "", "at": 0.0}
+
+
+def _setting(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
+def _saved_refresh_token() -> str:
+    try:
+        payload = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    token = payload.get("refresh_token") if isinstance(payload, dict) else ""
+    return token.strip() if isinstance(token, str) else ""
+
+
+def refresh_token() -> str:
+    return _setting("YOUTUBE_REFRESH_TOKEN") or _saved_refresh_token()
+
+
+def connection_status() -> Dict:
+    """Report which YouTube settings are present without revealing their values."""
+    present = {
+        "YOUTUBE_CLIENT_ID": bool(_setting("YOUTUBE_CLIENT_ID")),
+        "YOUTUBE_CLIENT_SECRET": bool(_setting("YOUTUBE_CLIENT_SECRET")),
+        "YOUTUBE_REFRESH_TOKEN": bool(refresh_token()),
+    }
+    missing = [name for name, ready in present.items() if not ready]
+    return {
+        "connected": not missing,
+        "missing": missing,
+        "category_id": YOUTUBE_CATEGORY_GAMING,
+        "category_label": "Gaming",
+        "privacy_status": "private",
+        "interval_hours": 1,
+        "redirect_uri": "",
+    }
+
+
+def assign_hourly_schedule(items: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
+    """Publish the first clip one hour from now, then one clip each hour."""
+    moment = now.astimezone() if now and now.tzinfo else (now or datetime.now().astimezone())
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    first = (moment + timedelta(hours=1)).replace(second=0, microsecond=0)
+    for index, item in enumerate(items):
+        when = first + timedelta(hours=index)
+        item["publish_at"] = when.isoformat(timespec="seconds")
+        item["publish_at_utc"] = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if item.get("youtube_status") not in {"scheduled", "uploading"}:
+            item["youtube_status"] = "ready"
+    return items
+
+
+def youtube_copy_prompt(details: Dict) -> str:
+    """Ask the local model for a YouTube title, description, and tags."""
+    kind = "YouTube Short" if details.get("youtube_format") == "short" else "YouTube video"
+    shorts_rule = "End the description with #Gaming and #Shorts." if kind == "YouTube Short" else "End the description with #Gaming. Do not add #Shorts."
+    transcript = str(details.get("transcript") or "").strip()[:2500] or "No transcript lines were saved for this clip."
+    return (
+        "Write the YouTube upload text for one Gaming clip. Use only events that are in the notes below. "
+        "Return one JSON object and nothing else, with keys title, description, and tags.\n"
+        "title: rewrite it as one hook of 5 to 7 words. One phrase only, with no slash and no second line. No hashtags, quotes, or emojis.\n"
+        "description: two or three sentences about what happens, then a blank line, then the hashtags. "
+        "Do not ask the viewer a question and do not use filler such as which part stood out.\n"
+        f"{shorts_rule}\n"
+        "tags: an array of plain words without #. Include Gaming"
+        + (" and Shorts." if kind == "YouTube Short" else ".")
+        + "\n\n"
+        f"Format: {kind}\n"
+        f"Length: {details.get('duration') or 'unknown'}\n"
+        f"Current title: {details.get('title') or 'Clip'}\n"
+        f"Current description:\n{details.get('description') or ''}\n\n"
+        f"Clip notes:\n{transcript}"
+    )
+
+
+def parse_youtube_copy(raw: str, is_short: bool) -> Dict:
+    """Turn the model answer into title, description, and plain tags."""
+    text = str(raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("The AI did not return a title and description.")
+        payload = json.loads(text[start:end + 1])
+    if not isinstance(payload, dict):
+        raise ValueError("The AI did not return a title and description.")
+    from .highlights import _format_hook_title
+
+    title = _format_hook_title(payload.get("title") or "")
+    description = str(payload.get("description") or "").strip()[:5000]
+    if not title or not description:
+        raise ValueError("The AI returned an empty title or description.")
+    tags: List[str] = []
+    for value in payload.get("tags") or []:
+        tag = " ".join(str(value or "").lstrip("#").split())[:30]
+        if tag and tag.casefold() not in {item.casefold() for item in tags}:
+            tags.append(tag)
+    if "gaming" not in {tag.casefold() for tag in tags}:
+        tags.insert(0, "Gaming")
+    if is_short and "shorts" not in {tag.casefold() for tag in tags}:
+        tags.insert(1, "Shorts")
+    if not is_short:
+        tags = [tag for tag in tags if tag.casefold() != "shorts"]
+    extras = []
+    folded = description.casefold()
+    if "#gaming" not in folded:
+        extras.append("#Gaming")
+    if is_short and "#shorts" not in folded:
+        extras.append("#Shorts")
+    if not is_short:
+        description = re.sub(r"(?i)#shorts\b", "", description)
+        description = re.sub(r"[ \t]+\n", "\n", description).strip()
+    if extras:
+        description = description.rstrip() + "\n\n" + " ".join(extras)
+    return {"title": title, "description": description[:5000], "tags": tags[:12]}
+
+
+def youtube_insert_body(metadata: Dict) -> Dict:
+    """Build the videos.insert body YouTube requires for a scheduled Gaming upload."""
+    tags = []
+    for value in metadata.get("tags") or []:
+        tag = str(value or "").strip().lstrip("#")
+        if tag and tag.casefold() not in {item.casefold() for item in tags}:
+            tags.append(tag[:30])
+    title = " ".join(str(metadata.get("title") or "Clip").split())[:100]
+    description = str(metadata.get("description") or title).strip()[:5000]
+    publish_at = str(metadata.get("publish_at_utc") or "").strip()
+    if not publish_at:
+        raise ValueError("Each clip needs a publish time before it can be scheduled.")
+    return {
+        "snippet": {
+            "title": title,
+            "description": description,
+            "tags": tags[:30],
+            "categoryId": YOUTUBE_CATEGORY_GAMING,
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
+        },
+        "status": {
+            "privacyStatus": "private",
+            "publishAt": publish_at,
+            "selfDeclaredMadeForKids": False,
+            "embeddable": True,
+        },
+    }
+
+
+def authorization_url(redirect_uri: str) -> str:
+    client_id = _setting("YOUTUBE_CLIENT_ID")
+    if not client_id or not _setting("YOUTUBE_CLIENT_SECRET"):
+        raise RuntimeError("Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET to .env, then restart the dashboard.")
+    state = secrets.token_urlsafe(24)
+    _oauth_state["value"] = state
+    _oauth_state["at"] = time.time()
+    query = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": YOUTUBE_UPLOAD_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+    })
+    return f"{AUTH_URL}?{query}"
+
+
+def consume_oauth_state(state: str) -> bool:
+    saved = _oauth_state.get("value") or ""
+    fresh = time.time() - float(_oauth_state.get("at") or 0) < 600
+    _oauth_state["value"] = ""
+    return bool(saved) and secrets.compare_digest(saved, str(state or "")) and fresh
+
+
+def save_refresh_token(token: str) -> None:
+    value = str(token or "").strip()
+    if not value:
+        raise RuntimeError("YouTube did not return a refresh token. Approve the connection again and allow offline access.")
+    AI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = TOKEN_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps({"refresh_token": value}), encoding="utf-8")
+    temporary.replace(TOKEN_PATH)
+
+
+def _post_form(url: str, fields: Dict[str, str]) -> Dict:
+    import requests
+
+    response = requests.post(url, data=fields, timeout=30)
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if response.status_code >= 400:
+        message = ""
+        if isinstance(payload, dict):
+            message = str((payload.get("error_description") or payload.get("error") or ""))[:240]
+        raise RuntimeError(message or f"YouTube rejected the request ({response.status_code}).")
+    return payload if isinstance(payload, dict) else {}
+
+
+def exchange_authorization_code(code: str, redirect_uri: str) -> None:
+    payload = _post_form(TOKEN_URL, {
+        "code": code,
+        "client_id": _setting("YOUTUBE_CLIENT_ID"),
+        "client_secret": _setting("YOUTUBE_CLIENT_SECRET"),
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code",
+    })
+    save_refresh_token(str(payload.get("refresh_token") or ""))
+
+
+def _access_token() -> str:
+    payload = _post_form(TOKEN_URL, {
+        "client_id": _setting("YOUTUBE_CLIENT_ID"),
+        "client_secret": _setting("YOUTUBE_CLIENT_SECRET"),
+        "refresh_token": refresh_token(),
+        "grant_type": "refresh_token",
+    })
+    token = str(payload.get("access_token") or "").strip()
+    if not token:
+        raise RuntimeError("YouTube did not return an access token. Check the client id, secret, and refresh token.")
+    return token
+
+
+def upload_scheduled_video(path: Path, metadata: Dict) -> str:
+    """Upload one private video and let YouTube publish it at the scheduled time."""
+    import requests
+
+    video = Path(path)
+    if not video.is_file() or video.stat().st_size <= 0:
+        raise RuntimeError(f"The clip file is missing: {video.name}")
+    body = youtube_insert_body(metadata)
+    started = requests.post(
+        UPLOAD_START_URL,
+        json=body,
+        headers={
+            "Authorization": f"Bearer {_access_token()}",
+            "X-Upload-Content-Type": "video/mp4",
+            "X-Upload-Content-Length": str(video.stat().st_size),
+        },
+        timeout=60,
+    )
+    if started.status_code >= 400:
+        raise RuntimeError(f"YouTube did not open the upload ({started.status_code}).")
+    location = started.headers.get("Location")
+    if not location:
+        raise RuntimeError("YouTube did not return an upload address.")
+    with video.open("rb") as handle:
+        uploaded = requests.put(
+            location,
+            data=handle,
+            headers={"Content-Type": "video/mp4", "Content-Length": str(video.stat().st_size)},
+            timeout=900,
+        )
+    try:
+        payload = uploaded.json()
+    except ValueError:
+        payload = {}
+    if uploaded.status_code >= 400 or not isinstance(payload, dict) or not payload.get("id"):
+        message = ""
+        if isinstance(payload, dict):
+            error = payload.get("error")
+            if isinstance(error, dict):
+                message = str(error.get("message") or "")[:240]
+        raise RuntimeError(message or f"YouTube did not accept the video ({uploaded.status_code}).")
+    return str(payload["id"])

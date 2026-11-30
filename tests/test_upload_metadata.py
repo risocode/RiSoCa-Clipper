@@ -27,8 +27,12 @@ class UploadMetadataTests(unittest.TestCase):
 
         self.assertEqual(metadata["title"], self.clip["title"])
         self.assertIn("#Shorts", metadata["hashtags"])
+        self.assertIn("#Gaming", metadata["hashtags"])
         self.assertNotIn("#Vacation", metadata["hashtags"])
-        self.assertNotIn("#Shorts", metadata["description"])
+        self.assertIn("#Shorts", metadata["description"])
+        self.assertEqual(metadata["category_id"], "20")
+        self.assertIn("Gaming", metadata["tags"])
+        self.assertNotIn("#Gaming", metadata["tags"])
         self.assertEqual(len(metadata["thumbnail_hooks"]), 3)
         self.assertEqual(metadata["selected_thumbnail_hook"], 0)
         self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs")
@@ -37,8 +41,8 @@ class UploadMetadataTests(unittest.TestCase):
         clip = dict(self.clip)
         clip["hook_title"] = "Two Bad Chairs / The Wheel Snapped"
         metadata = build_upload_metadata(self.segments, clip)
-        self.assertEqual(metadata["title"], "Two Bad Chairs / The Wheel Snapped")
-        self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs / The Wheel Snapped")
+        self.assertEqual(metadata["title"], "Two Bad Chairs The Wheel Snapped")
+        self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs The Wheel Snapped")
         self.assertEqual(len(metadata["thumbnail_hooks"]), 3)
 
     def test_invalid_model_hooks_fall_back_to_transcript_phrases(self):

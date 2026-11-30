@@ -9,6 +9,20 @@ from shorts_generator.dashboard import DashboardHandler, OUTPUT_ROOT, _event
 
 
 class DashboardMetadataTests(unittest.TestCase):
+    def test_download_file_uses_the_clip_title(self):
+        self.assertEqual(
+            dashboard._clip_download_name("The Cheap Option / Cost Him Twice", ".mp4"),
+            "The Cheap Option - Cost Him Twice.mp4",
+        )
+        self.assertEqual(dashboard._clip_download_name("  ", ".mp4"), "Clip.mp4")
+        self.assertNotIn("/", dashboard._clip_download_name("A / B: C", ".srt"))
+
+    def test_edited_title_replaces_the_saved_hook_title(self):
+        clip = {"title": "Old Title", "hook_title": "Old Title", "upload_metadata": {"title": "Old Title", "description": "Keep me"}}
+        self.assertEqual(dashboard._edited_hook_title({"title": "  New Title  "}, clip), "New Title")
+        self.assertEqual(dashboard._edited_hook_title({}, clip), "Old Title")
+        with self.assertRaisesRegex(ValueError, "1-100"):
+            dashboard._edited_hook_title({"title": "  "}, clip)
     def test_existing_clip_rerender_uses_current_saved_framing_and_caption_settings(self):
         original = dict(dashboard.RENDER_SETTINGS)
         try:

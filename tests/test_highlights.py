@@ -86,7 +86,8 @@ class AnchoredHighlightTests(unittest.TestCase):
             }],
             self.segments,
         )
-        self.assertEqual(result[0]["title"], "The Chair Broke During My Work Call")
+        self.assertEqual(result[0]["title"], "Drunk Driver And Passenger")
+        self.assertEqual(result[0]["hook_title"], "Drunk Driver And Passenger")
 
     def test_one_word_title_falls_back_to_a_transcript_phrase(self):
         segments = [
@@ -108,8 +109,8 @@ class AnchoredHighlightTests(unittest.TestCase):
     def test_ai_hook_title_is_kept_when_the_clip_supports_it(self):
         result = _sanitize_anchored_highlights(
             [{
-                "title": "Cheap chairs",
-                "hook_title": "Two cheap chairs / instead of one good one",
+                "title": "I bought two cheap chairs instead of one good one.",
+                "hook_title": "The cheap option / cost him twice",
                 "start_segment": 2,
                 "end_segment": 3,
                 "score": 90,
@@ -117,14 +118,14 @@ class AnchoredHighlightTests(unittest.TestCase):
             }],
             self.segments,
         )
-        self.assertEqual(result[0]["hook_title"], "Two Cheap Chairs / Instead Of One Good One")
+        self.assertEqual(result[0]["hook_title"], "The Cheap Option Cost Him Twice")
         self.assertEqual(result[0]["title"], result[0]["hook_title"])
 
-    def test_invented_hook_title_falls_back_to_the_transcript(self):
+    def test_hook_title_is_kept_when_it_does_not_copy_the_transcript(self):
         result = _sanitize_anchored_highlights(
             [{
-                "title": "A chair lesson",
-                "hook_title": "Secret treasure / hidden in the vault",
+                "title": "I bought two cheap chairs instead of one good one.",
+                "hook_title": "The cheap option / cost him twice",
                 "start_segment": 2,
                 "end_segment": 3,
                 "score": 90,
@@ -132,8 +133,25 @@ class AnchoredHighlightTests(unittest.TestCase):
             }],
             self.segments,
         )
-        self.assertEqual(result[0]["hook_title"], "")
-        self.assertEqual(result[0]["title"], "I Bought Two Cheap Chairs Instead Of…")
+        self.assertEqual(result[0]["hook_title"], "The Cheap Option Cost Him Twice")
+        self.assertEqual(result[0]["title"], result[0]["hook_title"])
+
+    def test_spoken_sentence_title_uses_the_event_and_payoff(self):
+        result = _sanitize_anchored_highlights(
+            [{
+                "title": "I bought two cheap chairs instead of one good one.",
+                "hook_title": "I bought two cheap chairs / instead of one good one",
+                "main_event": "The cheap chairs",
+                "payoff": "Both of them failed",
+                "start_segment": 2,
+                "end_segment": 3,
+                "score": 90,
+                "hook_sentence": "I bought two cheap chairs instead of one good one.",
+            }],
+            self.segments,
+        )
+        self.assertEqual(result[0]["title"], "The Cheap Chairs Both Of Them Failed")
+        self.assertNotIn("bought two cheap", result[0]["title"].casefold())
 
     def test_deduplication_rejects_nested_ranges(self):
         result = dedupe_highlights([

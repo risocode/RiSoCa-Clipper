@@ -60,6 +60,9 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+XAI_API_KEY = os.getenv("XAI_API_KEY", "").strip()
+XAI_MODEL = os.getenv("XAI_MODEL", "grok-4.7").strip() or "grok-4.7"
+XAI_BASE_URL = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1").strip().rstrip("/") or "https://api.x.ai/v1"
 try:
     GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "300"))
 except ValueError as exc:
@@ -268,4 +271,13 @@ def require_gemini_key() -> str:
         GEMINI_API_KEY,
         "GEMINI_API_KEY",
         "Gemini needs an API key. Add GEMINI_API_KEY to your project .env file, or choose another configured provider.",
+    )
+
+
+def require_xai_key() -> str:
+    return _require_key(
+        XAI_API_KEY,
+        "XAI_API_KEY",
+        "Grok needs an xAI API key. Add XAI_API_KEY to your project .env file. xAI keys start with xai-.",
+        expected_prefix="xai-",
     )

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from shorts_generator.local.clipper import (
+    _append_branding_overlays,
     _crop_dimensions,
     _hook_title_ass_document,
     _hook_title_lines,
@@ -135,16 +136,20 @@ class ClipCaptionTests(unittest.TestCase):
 
 
 class HookTitleOverlayTests(unittest.TestCase):
-    def test_hook_title_splits_into_two_uppercase_lines(self):
+    def test_hook_title_is_one_short_uppercase_line(self):
         self.assertEqual(
             _hook_title_lines("Hey Mom I Just Won / You 44 Thousand"),
-            ["HEY MOM I JUST WON", "YOU 44 THOUSAND"],
+            ["HEY MOM I JUST WON"],
         )
         self.assertEqual(
             _hook_title_lines("Hey Mom I Just Won You 44"),
-            ["HEY MOM I JUST", "WON YOU 44"],
+            ["HEY MOM I JUST WON YOU 44"],
         )
         self.assertEqual(_hook_title_lines(""), [])
+        self.assertEqual(
+            _hook_title_lines("If You Steal a Car in GTA 6, / I'll Pay For It!"),
+            ["IF YOU STEAL A CAR IN GTA"],
+        )
 
     def test_title_is_drawn_under_the_top_logo_for_the_whole_clip(self):
         png = Path(__file__).resolve().parents[1] / "asssets" / "branding" / "top-logo" / "risoca-top-logo-v1.png"
@@ -153,9 +158,12 @@ class HookTitleOverlayTests(unittest.TestCase):
             "top_logo_path": str(png),
             "top_logo_width": 46,
             "top_logo_margin": 4,
+            "title_margin": 18,
         }
         top = _hook_title_top(1080, 1920, branding)
-        self.assertGreater(top, int(1920 * 0.04))
+        wider = dict(branding, top_logo_width=90, top_logo_margin=16)
+        self.assertEqual(top, _hook_title_top(1080, 1920, wider))
+        self.assertEqual(top, int(round(1920 * 0.18)))
         document = _hook_title_ass_document(
             ["HEY MOM I JUST WON", "YOU 44 THOUSAND"], 1080, 1920, 65.0, top,
         )
@@ -172,6 +180,37 @@ class HookTitleOverlayTests(unittest.TestCase):
         margin = int(styles[0].split(",")[21])
         self.assertEqual(margin, top)
         self.assertGreater(int(styles[1].split(",")[21]), margin)
+
+    def test_follow_logo_is_centered_from_five_seconds_for_two_seconds(self):
+        png = Path(__file__).resolve().parents[1] / "asssets" / "branding" / "bottom-follow" / "risoca-bottom-follow-for-more-v1.png"
+        graph = []
+        label, inputs, index = _append_branding_overlays(
+            graph, "framed", crop_w=1080, crop_h=1920, duration=60,
+            branding={
+                "bottom_follow_enabled": True,
+                "bottom_follow_path": str(png),
+                "bottom_follow_width": 67,
+            },
+            next_input_index=1,
+        )
+        self.assertEqual(label, "with_follow")
+        self.assertEqual(index, 2)
+        self.assertIn(str(png.resolve()), inputs)
+        overlay = graph[-1]
+        self.assertIn("overlay=(W-w)/2:(H-h)/2", overlay)
+        self.assertIn("enable='between(t\\,5\\,7)'", overlay)
+        self.assertNotIn("H-h-", overlay)
+
+        skipped = []
+        short_label, short_inputs, short_index = _append_branding_overlays(
+            skipped, "framed", crop_w=1080, crop_h=1920, duration=5,
+            branding={"bottom_follow_enabled": True, "bottom_follow_path": str(png)},
+            next_input_index=1,
+        )
+        self.assertEqual(short_label, "framed")
+        self.assertEqual(short_inputs, [])
+        self.assertEqual(short_index, 1)
+        self.assertEqual(skipped, [])
 
 
 if __name__ == "__main__":

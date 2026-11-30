@@ -82,6 +82,17 @@ class BrandingSelectionTests(unittest.TestCase):
         self.assertIn("top_logo", public)
         self.assertNotIn("top_logo_path", public)
         self.assertNotIn("bottom_follow_path", public)
+        self.assertNotIn("second_logo_path", public)
+        self.assertFalse(choice["second_logo_enabled"])
+        self.assertNotIn("gta6-logo.png", {item["filename"] for item in branding.discover_branding_assets()["top_logo"]})
+
+    def test_optional_gta_logo_is_separate_from_the_risoca_logo(self):
+        settings = branding.normalize_branding_settings({"branding_second_logo": True})
+        choice = branding.select_clip_branding(settings, mode="new", rng=random.Random(1))
+        self.assertEqual(choice["second_logo"], "gta6-logo.png")
+        self.assertTrue(choice["second_logo_enabled"])
+        self.assertTrue(Path(choice["second_logo_path"]).is_file())
+        self.assertNotEqual(choice["top_logo"], "gta6-logo.png")
 
 
 if __name__ == "__main__":

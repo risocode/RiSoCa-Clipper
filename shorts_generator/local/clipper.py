@@ -5,7 +5,9 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import textwrap
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -245,28 +247,13 @@ def _ass_escape(text: str) -> str:
 
 
 def _hook_title_lines(title: str) -> List[str]:
-    """Turn a clip title into the two on-video lines shown under the top logo."""
-    text = str(title or "").replace("\r", " ").replace("\n", " / ").replace("|", " / ")
-    text = re.sub(r"\s*/\s*", " / ", text)
-    text = re.sub(r"\s+", " ", text).strip(" /")
-    parts = [part.strip(" .") for part in text.split(" / ") if part.strip(" .")]
-    if len(parts) >= 2:
-        chosen = parts[:2]
-    else:
-        words = parts[0].split() if parts else []
-        if len(words) >= 4:
-            midpoint = max(2, min(len(words) - 2, (len(words) + 1) // 2))
-            chosen = [" ".join(words[:midpoint]), " ".join(words[midpoint:])]
-        elif words:
-            chosen = [" ".join(words[:6])]
-        else:
-            chosen = []
-    lines = []
-    for part in chosen:
-        words = part.split()[:6]
-        if words:
-            lines.append(" ".join(words).upper())
-    return lines
+    """Turn a clip title into the single on-video hook under the top logo."""
+    from ..highlights import _format_hook_title
+
+    text = _format_hook_title(title)
+    if not text:
+        return []
+    return [text.upper()]
 
 
 def _png_pixel_size(path: Path) -> Optional[tuple]:
@@ -294,21 +281,14 @@ def _image_pixel_size(path: Path) -> Optional[tuple]:
 
 
 def _hook_title_top(crop_w: int, crop_h: int, branding: Optional[Dict]) -> int:
-    """Place the first title line just below the rendered top logo."""
+    """Place the title from its own top margin. Logo size does not move it."""
     branding = branding or {}
-    margin_percent = int(branding.get("top_logo_margin", 4) or 4)
-    margin = max(4, int(round(crop_h * max(1, min(18, margin_percent)) / 100)))
-    logo_path = Path(str(branding.get("top_logo_path") or ""))
-    if not (branding.get("top_logo_enabled") and logo_path.is_file()):
-        return margin
-    logo_w = max(32, int(round(crop_w * int(branding.get("top_logo_width", 46) or 46) / 100)))
-    image_size = _image_pixel_size(logo_path)
-    if image_size:
-        logo_h = max(1, int(round(logo_w * image_size[1] / image_size[0])))
-    else:
-        logo_h = max(1, int(round(crop_h * 0.12)))
-    gap = max(6, int(round(crop_h * 0.018)))
-    return margin + logo_h + gap
+    try:
+        margin_percent = int(branding.get("title_margin", 18) or 18)
+    except (TypeError, ValueError):
+        margin_percent = 18
+    margin_percent = max(8, min(42, margin_percent))
+    return max(4, int(round(crop_h * margin_percent / 100)))
 
 
 def _fit_hook_font_size(line: str, base_size: int, available_width: int) -> int:
@@ -319,7 +299,7 @@ def _fit_hook_font_size(line: str, base_size: int, available_width: int) -> int:
 
 
 def _hook_title_ass_document(lines: List[str], width: int, height: int, duration: float, top: int) -> str:
-    """Build the on-video title: white first line, yellow second line, under the logo."""
+    """Build the on-video title as one yellow hook under the logo."""
     phone_height = 240 * 16 / 9
     first_size = max(18, round(height * 14 / phone_height))
     second_size = max(20, round(height * 16 / phone_height))
@@ -340,7 +320,7 @@ def _hook_title_ass_document(lines: List[str], width: int, height: int, duration
     colors = ("&H00FFFFFF", "&H004AE1FF")
     for index, line in enumerate(lines[:2]):
         style = style_names[min(index, 1)]
-        color = colors[0 if len(lines) == 1 else min(index, 1)]
+        color = "&H004AE1FF" if len(lines) == 1 else colors[min(index, 1)]
         size = sizes[index]
         styles.append(
             f"Style: {style},DejaVu Sans,{size},{color},{color},&H00000000,&H96000000,"
@@ -372,7 +352,7 @@ def _write_hook_title_ass(
     if find_caption_font_file("DejaVu Sans") is None and find_caption_font_file(font_family) is None:
         raise ValueError("DejaVu Sans is not installed, so the hook title cannot be drawn on the clip.")
     document = _hook_title_ass_document(lines, width, height, duration, _hook_title_top(width, height, branding))
-    ass_path = os.path.splitext(out_path)[0] + ".hook.ass"
+    ass_path = _safe_subtitle_path(out_path, ".hook.ass")
     with open(ass_path, "w", encoding="utf-8-sig", newline="\n") as handle:
         handle.write(document)
     return ass_path
@@ -447,7 +427,7 @@ def _write_clip_ass_captions(
                 f"Dialogue: 0,{_ass_timestamp(event_start)},{_ass_timestamp(event_end)},"
                 f"Default,,0,0,0,,{phrase}"
             )
-    ass_path = os.path.splitext(out_path)[0] + ".ass"
+    ass_path = _safe_subtitle_path(out_path, ".ass")
     with open(ass_path, "w", encoding="utf-8-sig", newline="\n") as f:
         f.write("\n".join(header + events) + "\n")
     return ass_path
@@ -538,8 +518,50 @@ def _run_ffmpeg(
             process.stdout.close()
 
 
+def _safe_subtitle_path(out_path: str, suffix: str) -> str:
+    """Caption files FFmpeg opens must not inherit apostrophes from the clip title.
+
+    The subtitles filter treats quotes and the Windows drive colon as syntax.
+    A title such as It's A… makes the real output path impossible to open.
+    """
+    directory = Path(tempfile.gettempdir()) / "risoca-captions"
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(out_path).stem).strip("-")[:40] or "clip"
+    return str(directory / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}")
+
+
 def _ffmpeg_escape_path(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+FOLLOW_CENTER_START_SECONDS = 5.0
+FOLLOW_CENTER_SHOW_SECONDS = 2.0
+
+
+def _follow_center_enable() -> str:
+    """Show the Follow logo from 5s through 7s. Commas are escaped for the filter graph."""
+    start = FOLLOW_CENTER_START_SECONDS
+    end = start + FOLLOW_CENTER_SHOW_SECONDS
+    return f"between(t\\,{start:g}\\,{end:g})"
+
+
+def _logo_slots(crop_w: int, crop_h: int, logos: List[Dict]) -> List[Dict]:
+    """Place one logo in the center, or two logos side by side."""
+    gap = max(8, int(round(crop_w * 0.025)))
+    boxes = []
+    for logo in logos:
+        width = max(32, int(round(crop_w * int(logo["width"]) / 100)))
+        top = max(4, int(round(crop_h * int(logo["margin"]) / 100)))
+        boxes.append({**logo, "pixel_width": width, "pixel_top": top})
+    if len(boxes) == 1:
+        boxes[0]["x"] = "(W-w)/2"
+        return boxes
+    total = sum(box["pixel_width"] for box in boxes) + gap * (len(boxes) - 1)
+    cursor = max(0, (crop_w - total) // 2)
+    for box in boxes:
+        box["x"] = str(cursor)
+        cursor += box["pixel_width"] + gap
+    return boxes
 
 
 def _append_branding_overlays(
@@ -556,35 +578,55 @@ def _append_branding_overlays(
     extra_inputs: List[str] = []
     label = current_label
     input_index = next_input_index
-
+    logos = []
     if branding.get("top_logo_enabled") and branding.get("top_logo_path"):
-        logo_path = Path(branding["top_logo_path"])
-        if logo_path.is_file():
-            extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(logo_path.resolve())])
-            logo_w = max(32, int(round(crop_w * int(branding.get("top_logo_width", 42)) / 100)))
-            opacity = max(0.05, min(1.0, int(branding.get("top_logo_opacity", 92)) / 100))
-            margin = max(4, int(round(crop_h * int(branding.get("top_logo_margin", 3)) / 100)))
-            graph.append(
-                f"[{input_index}:v]scale={logo_w}:-1:flags=lanczos,format=rgba,"
-                f"colorchannelmixer=aa={opacity:.3f}[brand_logo]"
-            )
-            next_label = "with_logo"
-            graph.append(f"[{label}][brand_logo]overlay=(W-w)/2:{margin}:format=auto[{next_label}]")
-            label = next_label
-            input_index += 1
+        logos.append({
+            "path": branding["top_logo_path"],
+            "width": int(branding.get("top_logo_width", 42) or 42),
+            "opacity": int(branding.get("top_logo_opacity", 92) or 92),
+            "margin": int(branding.get("top_logo_margin", 3) or 3),
+            "name": "brand_logo",
+        })
+    if branding.get("second_logo_enabled") and branding.get("second_logo_path"):
+        logos.append({
+            "path": branding["second_logo_path"],
+            "width": int(branding.get("second_logo_width", 28) or 28),
+            "opacity": int(branding.get("second_logo_opacity", 100) or 100),
+            "margin": int(branding.get("second_logo_margin", 4) or 4),
+            "name": "brand_second",
+        })
+    placed = _logo_slots(crop_w, crop_h, [logo for logo in logos if Path(str(logo["path"])).is_file()])
+    for logo in placed:
+        logo_path = Path(str(logo["path"]))
+        extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(logo_path.resolve())])
+        opacity = max(0.05, min(1.0, int(logo["opacity"]) / 100))
+        logo_label = logo["name"]
+        graph.append(
+            f"[{input_index}:v]scale={logo['pixel_width']}:-1:flags=lanczos,format=rgba,"
+            f"colorchannelmixer=aa={opacity:.3f}[{logo_label}]"
+        )
+        next_label = f"with_{logo_label}"
+        graph.append(
+            f"[{label}][{logo_label}]overlay={logo['x']}:{logo['pixel_top']}:format=auto[{next_label}]"
+        )
+        label = next_label
+        input_index += 1
 
-    if branding.get("bottom_follow_enabled") and branding.get("bottom_follow_path"):
+    if (
+        branding.get("bottom_follow_enabled")
+        and branding.get("bottom_follow_path")
+        and duration > FOLLOW_CENTER_START_SECONDS
+    ):
         follow_path = Path(branding["bottom_follow_path"])
         if follow_path.is_file():
             extra_inputs.extend(["-loop", "1", "-t", f"{duration:.3f}", "-i", str(follow_path.resolve())])
             follow_w = max(48, int(round(crop_w * int(branding.get("bottom_follow_width", 67)) / 100)))
-            margin = max(4, int(round(crop_h * int(branding.get("bottom_follow_margin", 8)) / 100)))
             graph.append(
                 f"[{input_index}:v]scale={follow_w}:-1:flags=lanczos,format=rgba[brand_follow]"
             )
             next_label = "with_follow"
             graph.append(
-                f"[{label}][brand_follow]overlay=(W-w)/2:H-h-{margin}:format=auto[{next_label}]"
+                f"[{label}][brand_follow]overlay=(W-w)/2:(H-h)/2:enable='{_follow_center_enable()}':format=auto[{next_label}]"
             )
             label = next_label
             input_index += 1
@@ -674,6 +716,7 @@ def crop_clip_local(
     duration = end_time - start_time
     needs_branding = bool(
         (branding.get("top_logo_enabled") and branding.get("top_logo_path"))
+        or (branding.get("second_logo_enabled") and branding.get("second_logo_path"))
         or (branding.get("bottom_follow_enabled") and branding.get("bottom_follow_path"))
     )
 
@@ -719,10 +762,18 @@ def crop_clip_local(
     cmd.extend([
         "-c:v", "libx264", "-preset", "medium", "-crf", "18",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-        "-map", "0:a:0?", "-t", f"{duration:.3f}", "-movflags", "+faststart", out_path,
     ])
+    if source.get("audio_codec"):
+        cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"])
+    cmd.extend(["-map", "0:a:0?", "-t", f"{duration:.3f}", "-movflags", "+faststart", out_path])
     try:
         _run_ffmpeg(cmd, duration, cancel_event=cancel_event, progress_callback=progress_callback)
+        for subtitle_path in subtitle_paths:
+            if "risoca-captions" in subtitle_path.replace("\\", "/"):
+                try:
+                    os.remove(subtitle_path)
+                except OSError:
+                    pass
     except Exception:
         if os.path.exists(out_path):
             os.remove(out_path)
@@ -732,6 +783,12 @@ def crop_clip_local(
         raise
     if not os.path.exists(out_path) or os.path.getsize(out_path) < 1024:
         raise RuntimeError("FFmpeg did not produce a usable video file.")
+    produced = probe_video(out_path)
+    if source.get("audio_codec") and not produced.get("audio_codec"):
+        raise RuntimeError("The rendered clip is missing its audio track.")
+    produced_duration = float(produced.get("duration") or 0)
+    if produced_duration and abs(produced_duration - duration) > max(1.5, duration * 0.08):
+        raise RuntimeError("The rendered clip duration does not match the selected moment.")
     return out_path
 
 

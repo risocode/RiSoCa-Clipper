@@ -21,14 +21,15 @@ from typing import Callable, Dict, List, Optional
 from .clipper import crop_highlights
 from .config import (
     CLIP_OUTPUT_DIR, LOCAL_CACHE_DIR, LOCAL_CACHE_RETENTION_DAYS, LLM_PROVIDER, OLLAMA_MODEL,
-    OLLAMA_VISION_MODEL, require_api_key, require_gemini_key, require_openai_key,
+    OLLAMA_VISION_MODEL, require_api_key, require_gemini_key, require_openai_key, require_xai_key,
 )
 from .ai_resources import AI_TEMP_DIR, CACHE_VISION, selected_text_model, selected_vision_model
 from .downloader import download_youtube
 from .highlights import (
     HIGHLIGHT_PROMPT_VERSION, MIN_CLIP_SECONDS, HighlightProviderError, call_muapi_llm,
-    ensure_minimum_clip_duration, get_highlights,
+    ensure_minimum_clip_duration, get_highlights, normalize_min_clip_seconds,
 )
+from .clipped_ranges import drop_blocked_clips, load_blocked_ranges, remember_clipped_ranges
 from .highlight_scoring import select_diverse_highlights
 from .transcriber import transcribe
 
@@ -45,6 +46,7 @@ def _run_local(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
+    copy_model: Optional[str] = None,
     framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
@@ -58,6 +60,11 @@ def _run_local(
     analysis_depth: str = "deep",
     analysis_callback=None,
     branding_settings: Optional[Dict] = None,
+    ollama_machine: Optional[str] = None,
+    ollama_endpoint: Optional[str] = None,
+    activity_callback=None,
+    vision_model: Optional[str] = None,
+    min_clip_seconds: Optional[int] = None,
 ) -> Dict:
     root = Path(output_root or CLIP_OUTPUT_DIR).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -68,6 +75,8 @@ def _run_local(
             work_dir=work_dir, output_root=root, captions=captions,
             progress_callback=progress_callback, cancel_event=cancel_event,
             ollama_model=ollama_model, llm_provider=llm_provider, llm_model=llm_model,
+            copy_model=copy_model,
+            ollama_machine=ollama_machine, ollama_endpoint=ollama_endpoint,
             framing=framing, caption_position=caption_position,
             caption_highlight_color=caption_highlight_color,
             caption_font_size=caption_font_size, caption_font_family=caption_font_family,
@@ -77,6 +86,9 @@ def _run_local(
             analysis_depth=analysis_depth,
             analysis_callback=analysis_callback,
             branding_settings=branding_settings,
+            activity_callback=activity_callback,
+            vision_model=vision_model,
+            min_clip_seconds=min_clip_seconds,
         )
     finally:
         # This directory was created for this exact run inside AI/Temp. Final clips have already been
@@ -124,8 +136,11 @@ def _prepare_source_cache(source_url: str) -> Path:
     return cache_dir
 
 
-def _research_cache_signature(transcript: Dict, video_analysis: Dict, provider: str, model: str, depth: str) -> Dict:
-    """Fingerprint grounded evidence so another provider can continue saved research."""
+def _research_cache_signature(
+    transcript: Dict, video_analysis: Dict, provider: str, model: str, depth: str,
+    machine: str = "", endpoint: str = "",
+) -> Dict:
+    """Fingerprint grounded evidence so another provider or machine cannot reuse it."""
     def fingerprint(value: Dict) -> str:
         packed = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(packed.encode("utf-8")).hexdigest()
@@ -134,7 +149,7 @@ def _research_cache_signature(transcript: Dict, video_analysis: Dict, provider: 
     # changing AI choices cannot silently reuse different model output.
     transient_detail_keys = {"warnings", "samples", "audio_samples", "sample_frames", "vision_frame_paths", "vision_frame_times"}
     stable_video_analysis = {key: value for key, value in video_analysis.items() if key not in transient_detail_keys}
-    return {
+    signature = {
         "version": 4,
         "prompt_version": HIGHLIGHT_PROMPT_VERSION,
         "provider": str(provider or "ollama").strip().lower(),
@@ -143,6 +158,21 @@ def _research_cache_signature(transcript: Dict, video_analysis: Dict, provider: 
         "transcript_sha256": fingerprint(transcript),
         "video_analysis_sha256": fingerprint(stable_video_analysis),
     }
+    if signature["provider"] == "ollama":
+        from .ollama_machines import resolve_machine
+        spec = resolve_machine(machine or "runpod")
+        signature["machine"] = spec["id"]
+        signature["endpoint"] = str(endpoint or spec["endpoint"]).strip() or spec["endpoint"]
+    return signature
+
+
+def _canonical_research_signature(signature: Dict) -> Dict:
+    """Treat an older Ollama cache that has no machine as RunPod."""
+    item = dict(signature or {})
+    if str(item.get("provider") or "").strip().lower() == "ollama":
+        item.setdefault("machine", "runpod")
+        item.setdefault("endpoint", "runpod-ollama")
+    return item
 
 
 def _load_research_cache(path: Path, signature: Dict, duration: float) -> Optional[Dict]:
@@ -150,7 +180,10 @@ def _load_research_cache(path: Path, signature: Dict, duration: float) -> Option
         if not path.is_file() or path.is_symlink():
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("owner") != "risoca-ai-clipper" or payload.get("signature") != signature:
+        stored = payload.get("signature")
+        if payload.get("owner") != "risoca-ai-clipper" or not isinstance(stored, dict):
+            return None
+        if _canonical_research_signature(stored) != _canonical_research_signature(signature):
             return None
         candidates = payload.get("candidates")
         if not isinstance(candidates, list):
@@ -237,11 +270,11 @@ def _safe_folder_part(value: str, fallback: str, limit: int = 84) -> str:
     return value
 
 
-def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path) -> tuple[List[Dict], Path]:
+def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path, min_clip_seconds: int = MIN_CLIP_SECONDS) -> tuple[List[Dict], Path]:
     usable = [
         clip for clip in shorts
         if (not clip.get("error") and clip.get("clip_url") and Path(clip["clip_url"]).is_file()
-            and float(clip.get("end_time", 0)) - float(clip.get("start_time", 0)) >= MIN_CLIP_SECONDS)
+            and float(clip.get("end_time", 0)) - float(clip.get("start_time", 0)) >= min_clip_seconds)
     ]
     if not usable:
         errors = [clip.get("error", "Unknown render error") for clip in shorts]
@@ -289,6 +322,59 @@ def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path)
     return usable, destination
 
 
+def _write_titles_with_copy_model(highlights, model, provider, cancel_event, emit) -> None:
+    """Replace on-video titles with the model chosen for short copy. Keep the originals if it fails."""
+    from .highlights import _format_hook_title, _parse_json_loose
+    from .local.llm import call_local_llm
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Job cancelled by user.")
+    moments = []
+    for index, item in enumerate(highlights):
+        moments.append({
+            "index": index,
+            "spoken": str(item.get("hook_sentence") or item.get("hook") or "")[:240],
+            "moment": str(item.get("main_event") or item.get("description") or "")[:240],
+        })
+    emit("finding_highlights", None, f"Writing titles with {model}")
+    try:
+        raw = call_local_llm(
+            "Write one on-video hook title for each moment. "
+            "Each hook_title is 5 to 7 words, contains no slash, and does not copy the spoken words. "
+            'Return JSON only: {"titles":[{"index":0,"hook_title":"Five To Seven Clear Words"}]}\n'
+            + json.dumps({"moments": moments}),
+            model=model,
+            provider=provider,
+            cancel_event=cancel_event,
+        )
+        parsed = _parse_json_loose(raw)
+        titles = parsed.get("titles") if isinstance(parsed, dict) else None
+        if not isinstance(titles, list):
+            raise ValueError("The title model did not return a title list.")
+        applied = 0
+        for entry in titles:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                index = int(entry.get("index"))
+            except (TypeError, ValueError):
+                continue
+            if index < 0 or index >= len(highlights):
+                continue
+            title = _format_hook_title(str(entry.get("hook_title") or ""))
+            if not title:
+                continue
+            highlights[index]["hook_title"] = title
+            highlights[index]["title"] = title
+            applied += 1
+        if not applied:
+            raise ValueError("The title model did not return a usable title.")
+    except Exception as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise
+        emit("finding_highlights", None, f"Titles stayed with the highlight model. {str(exc)[:180]}")
+
+
 def _run_local_in_workspace(
     youtube_url: str,
     num_clips: int,
@@ -303,6 +389,7 @@ def _run_local_in_workspace(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
+    copy_model: Optional[str] = None,
     framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
@@ -315,12 +402,19 @@ def _run_local_in_workspace(
     analysis_depth: str = "deep",
     analysis_callback=None,
     branding_settings: Optional[Dict] = None,
+    ollama_machine: Optional[str] = None,
+    ollama_endpoint: Optional[str] = None,
+    activity_callback=None,
+    vision_model: Optional[str] = None,
+    min_clip_seconds: Optional[int] = None,
 ) -> Dict:
     from .local.clipper import crop_highlights_local, probe_video
+    clip_floor = normalize_min_clip_seconds(min_clip_seconds)
     from .local.downloader import download_youtube_local
-    from .local.llm import call_local_llm, call_ollama_vision
+    from .local.llm import call_local_llm, call_ollama_vision, probe_ollama
     from .local.transcriber import transcribe_local
     from .local.video_analysis import analyze_video_structure
+    from .ollama_machines import cloud_fallback_machine, local_standalone_mode, resolve_machine, resolve_vision_model
 
     emit = progress_callback or (lambda stage, percent, message: None)
     def check_cancelled():
@@ -346,21 +440,58 @@ def _run_local_in_workspace(
     )
     check_cancelled()
     source_duration = float(probe_video(source_path).get("duration") or transcript.get("duration", 0) or 0)
-    if source_duration < MIN_CLIP_SECONDS:
-        raise RuntimeError("This source video is shorter than 60 seconds, so it cannot produce clips that meet the 1-minute minimum.")
+    if source_duration < clip_floor:
+        raise RuntimeError(
+            f"This source video is shorter than {clip_floor} seconds, so it cannot produce a clip of the selected length."
+        )
     emit("analyzing_video", 0.0, "Analyzing scenes, visual activity, and audio events")
+    provider_name = str(llm_provider or "ollama").strip().lower()
+    model_name = str(llm_model or ollama_model or "").strip()
+    machine_spec = resolve_machine(ollama_machine) if provider_name == "ollama" else None
+    if machine_spec and machine_spec.get("available") is False:
+        raise RuntimeError(
+            machine_spec.get("unavailable_reason")
+            or "The selected Ollama machine is unavailable and the request was not sent elsewhere."
+        )
+    text_base_url = machine_spec["base_url"] if machine_spec else ""
+    if machine_spec and ollama_endpoint and str(ollama_endpoint).strip() not in {"", machine_spec["endpoint"]}:
+        raise ValueError("The selected Ollama endpoint does not match the selected machine.")
+    if machine_spec:
+        vision_machine = machine_spec
+    elif local_standalone_mode():
+        vision_machine = resolve_machine("desktop")
+    else:
+        vision_machine = cloud_fallback_machine()
     vision_fn = None
     vision_warning = None
-    vision_model = selected_vision_model(OLLAMA_VISION_MODEL)
-    if vision_model:
-        try:
-            from .local.llm import check_ollama
-            check_ollama(model=vision_model)
-            def vision_fn(prompt, images):
-                return call_ollama_vision(prompt, images, model=vision_model)
-            vision_fn.cache_key = vision_model
-        except RuntimeError as exc:
-            vision_warning = f"Optional local vision model is unavailable: {exc}"
+    requested_vision = str(vision_model or "").strip()
+    configured_vision = requested_vision or selected_vision_model(OLLAMA_VISION_MODEL)
+    selected_for_vision = "" if requested_vision else (model_name if machine_spec else "")
+    if vision_machine.get("available") is False:
+        vision_warning = (
+            vision_machine.get("unavailable_reason")
+            or f"Vision on {vision_machine['label']} is unavailable. "
+            "Frame description stayed off and was not sent to another machine."
+        )
+    elif configured_vision or selected_for_vision:
+        vision_probe = probe_ollama(vision_machine["base_url"])
+        if not vision_probe["reachable"]:
+            vision_warning = (
+                f"Vision on {vision_machine['label']} is offline. "
+                "Frame description stayed off and was not sent to another machine."
+            )
+        else:
+            vision_model, vision_message = resolve_vision_model(
+                vision_machine["id"], selected_for_vision, configured_vision,
+                vision_probe["model_inventory"],
+            )
+            if not vision_model:
+                vision_warning = vision_message
+            else:
+                vision_url = vision_machine["base_url"]
+                def vision_fn(prompt, images, _model=vision_model, _url=vision_url):
+                    return call_ollama_vision(prompt, images, model=_model, base_url=_url)
+                vision_fn.cache_key = f"{vision_machine['id']}:{vision_model}"
     video_analysis = analyze_video_structure(
         source_path, depth=analysis_depth,
         progress_callback=lambda p, m: emit("analyzing_video", p, m),
@@ -384,11 +515,18 @@ def _run_local_in_workspace(
         })
 
     check_cancelled()
-    provider_name = str(llm_provider or "ollama").strip().lower()
-    model_name = str(llm_model or ollama_model or "").strip()
     research_signature = _research_cache_signature(
         transcript, video_analysis, provider_name, model_name, analysis_depth,
+        machine=machine_spec["id"] if machine_spec else "",
+        endpoint=machine_spec["endpoint"] if machine_spec else "",
     )
+    selection = {"provider": provider_name, "model": model_name}
+    if machine_spec:
+        selection.update({
+            "machine": machine_spec["id"],
+            "endpoint": machine_spec["endpoint"],
+            "base_url": text_base_url,
+        })
     research_cache_path = cache_dir / f"highlight-research-{str(analysis_depth).lower()}.json"
     saved_research = _load_research_cache(
         research_cache_path, research_signature, float(transcript.get("duration", 0)),
@@ -396,11 +534,21 @@ def _run_local_in_workspace(
     cached_candidates = saved_research.get("candidates", []) if saved_research else []
     highlights_result = None
     cache_duration = float(transcript.get("duration", 0))
+    try:
+        blocked_ranges = load_blocked_ranges(youtube_url)
+    except OSError:
+        blocked_ranges = []
+    if blocked_ranges:
+        emit(
+            "finding_highlights", None,
+            f"Skipping {len(blocked_ranges)} moments already clipped from this video",
+        )
     if saved_research:
         cached_candidates = [
             expanded for item in cached_candidates
-            if (expanded := ensure_minimum_clip_duration(item, cache_duration)) is not None
+            if (expanded := ensure_minimum_clip_duration(item, cache_duration, clip_floor)) is not None
         ]
+        cached_candidates = drop_blocked_clips(cached_candidates, blocked_ranges)
         saved_research["candidates"] = cached_candidates
     if saved_research and saved_research.get("complete") and len(cached_candidates) >= num_clips:
         cached_selected = select_diverse_highlights(cached_candidates, num_clips, cache_duration)
@@ -418,11 +566,21 @@ def _run_local_in_workspace(
                 "final_selected": len(cached_selected),
                 "current_stage": "complete",
                 "research_cache_reused": True,
-                "message": f"Reused saved research and selected {len(cached_selected)} clips from {len(cached_candidates)} verified candidates",
+                "message": (
+                    f"Selected {len(cached_selected)} new clips and skipped {len(blocked_ranges)} already clipped"
+                    if blocked_ranges else
+                    f"Reused saved research and selected {len(cached_selected)} clips from {len(cached_candidates)} verified candidates"
+                ),
             })
             if analysis_callback:
                 analysis_callback(summary)
-            emit("finding_highlights", None, f"Reusing saved highlight research · {len(cached_candidates)} verified moments")
+            if blocked_ranges:
+                emit(
+                    "finding_highlights", None,
+                    f"Saved research still has {len(cached_candidates)} moments that were not clipped before",
+                )
+            else:
+                emit("finding_highlights", None, f"Reusing saved highlight research · {len(cached_candidates)} verified moments")
             emit("finding_highlights", 100.0, f"Selected {len(cached_selected)} clips from saved research")
             highlights_result = {
                 "highlights": cached_selected,
@@ -433,7 +591,12 @@ def _run_local_in_workspace(
     if highlights_result is None:
         emit("finding_highlights", None, "Preparing transcript for highlight analysis")
 
-        provider_state = {"provider": provider_name, "model": model_name, "fell_back": False}
+        provider_state = {
+            "provider": provider_name, "model": model_name, "fell_back": False,
+            "machine": selection.get("machine", ""),
+            "endpoint": selection.get("endpoint", ""),
+            "base_url": selection.get("base_url", ""),
+        }
 
         def transient_provider_error(exc):
             message = str(exc).casefold()
@@ -447,43 +610,64 @@ def _run_local_in_workspace(
                 return call_local_llm(
                     prompt, model=provider_state["model"] or ollama_model,
                     cancel_event=cancel_event, provider=provider_state["provider"],
+                    base_url=provider_state.get("base_url") or None,
+                    activity_callback=activity_callback,
                 )
             except Exception as exc:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Job cancelled during highlight analysis.") from exc
                 if provider_state["provider"] == "ollama" or provider_state["fell_back"]:
+                    machine_label = provider_state.get("endpoint") or "Ollama"
                     raise HighlightProviderError(
-                        f"Local Ollama {provider_state['model']} could not continue highlight analysis: {str(exc)[:300]}"
+                        f"{machine_label} {provider_state['model']} could not continue highlight analysis: {str(exc)[:300]}"
                     ) from exc
                 if not transient_provider_error(exc):
                     raise HighlightProviderError(
                         f"{provider_state['provider'].title()} could not continue highlight analysis: {str(exc)[:300]}"
                     ) from exc
+                fallback = cloud_fallback_machine()
+                if fallback.get("available") is False:
+                    raise HighlightProviderError(
+                        f"{provider_state['provider'].title()} is temporarily unavailable ({str(exc)[:220]}). "
+                        "RunPod is stopped in this Windows session, so analysis was not sent to another machine."
+                    ) from exc
                 fallback_model = selected_text_model(OLLAMA_MODEL)
                 from .local.llm import check_ollama
                 try:
-                    check_ollama(model=fallback_model)
+                    check_ollama(model=fallback_model, base_url=fallback["base_url"])
                 except Exception as local_error:
                     raise HighlightProviderError(
                         f"{provider_state['provider'].title()} is temporarily unavailable ({str(exc)[:220]}). "
-                        f"Local continuation is not ready: {str(local_error)[:300]}"
+                        f"RunPod continuation is not ready: {str(local_error)[:300]}"
                     ) from local_error
                 previous_provider = provider_state["provider"]
-                provider_state.update({"provider": "ollama", "model": fallback_model, "fell_back": True})
+                provider_state.update({
+                    "provider": "ollama", "model": fallback_model, "fell_back": True,
+                    "machine": fallback["id"], "endpoint": fallback["endpoint"],
+                    "base_url": fallback["base_url"],
+                })
+                selection.update({
+                    "provider": "ollama", "model": fallback_model,
+                    "machine": fallback["id"], "endpoint": fallback["endpoint"],
+                })
                 message = (
                     f"{previous_provider.title()} is temporarily unavailable; continuing highlight analysis "
-                    f"with local Ollama {fallback_model}. The saved source, transcript, and video scan are reused."
+                    f"with RunPod Ollama {fallback_model}. The Windows PC and laptop were not used."
                 )
                 emit("finding_highlights", None, message)
                 if analysis_callback:
                     analysis_callback({"current_stage": "provider_fallback", "message": message,
                                        "fallback_used": True, "fallback_provider": "ollama",
-                                       "fallback_model": fallback_model})
+                                       "fallback_model": fallback_model, "fallback_machine": fallback["id"],
+                                       "fallback_endpoint": fallback["endpoint"]})
                 try:
-                    return call_local_llm(prompt, model=fallback_model, cancel_event=cancel_event, provider="ollama")
+                    return call_local_llm(
+                        prompt, model=fallback_model, cancel_event=cancel_event,
+                        provider="ollama", base_url=fallback["base_url"],
+                    )
                 except Exception as local_error:
                     raise HighlightProviderError(
-                        f"Local Ollama {fallback_model} could not continue highlight analysis: {str(local_error)[:300]}"
+                        f"RunPod Ollama {fallback_model} could not continue highlight analysis: {str(local_error)[:300]}"
                     ) from local_error
 
         def save_candidate_checkpoint(candidates, summary, complete=False):
@@ -502,19 +686,28 @@ def _run_local_in_workspace(
             model_label=lambda: f"{provider_state['provider'].upper()} {provider_state['model'] or ollama_model or ''}".strip(),
             existing_candidates=cached_candidates,
             candidate_checkpoint_callback=save_candidate_checkpoint,
-            completed_windows=(saved_research or {}).get("summary", {}).get("completed_windows", []),
+            completed_windows=[] if blocked_ranges else (saved_research or {}).get("summary", {}).get("completed_windows", []),
+            blocked_ranges=blocked_ranges,
         )
         if provider_state["fell_back"]:
             highlights_result.setdefault("analysis_summary", {})["fallback_used"] = True
             highlights_result["analysis_summary"]["fallback_provider"] = "ollama"
             highlights_result["analysis_summary"]["fallback_model"] = provider_state["model"]
+            highlights_result["analysis_summary"]["fallback_machine"] = provider_state["machine"]
+            highlights_result["analysis_summary"]["fallback_endpoint"] = provider_state["endpoint"]
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     research_candidates = highlights_result.get("candidates", all_highlights)
     research_candidates = [
         expanded for item in research_candidates
-        if (expanded := ensure_minimum_clip_duration(item, cache_duration)) is not None
+        if (expanded := ensure_minimum_clip_duration(item, cache_duration, clip_floor)) is not None
     ]
+    research_candidates = drop_blocked_clips(research_candidates, blocked_ranges)
+    all_highlights = drop_blocked_clips(all_highlights, blocked_ranges)
     if not research_candidates:
+        if blocked_ranges:
+            raise RuntimeError(
+                "Every usable moment in this video was already clipped. There are no new clips left to cut."
+            )
         raise RuntimeError("No verified moments could be extended to the required 1-minute clip length.")
     all_highlights = select_diverse_highlights(research_candidates, num_clips, cache_duration)
     highlights_result["candidates"] = research_candidates
@@ -529,6 +722,11 @@ def _run_local_in_workspace(
         )
 
     top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
+    title_model = str(copy_model or "").strip()
+    if provider_name == "xai" and title_model and title_model != model_name:
+        _write_titles_with_copy_model(
+            top, title_model, provider_name, cancel_event, emit,
+        )
     print(f"[pipeline/local] cropping {len(top)} of {len(all_highlights)} candidates", flush=True)
     check_cancelled()
     emit("rendering", 0.0, f"Rendering {len(top)} captioned clips")
@@ -557,8 +755,16 @@ def _run_local_in_workspace(
 
     check_cancelled()
     emit("rendering", 99.0, "Saving final videos and clearing temporary source and transcript files")
-    shorts, final_folder = _organize_final_clips(shorts, work_dir, output_root)
+    shorts, final_folder = _organize_final_clips(shorts, work_dir, output_root, clip_floor)
+    try:
+        remember_clipped_ranges(youtube_url, shorts)
+    except OSError:
+        pass
 
+    summary = dict(highlights_result.get("analysis_summary") or {})
+    for key in ("provider", "model", "machine", "endpoint"):
+        if selection.get(key):
+            summary[key] = selection[key]
     return {
         "mode": "local",
         "source_video_url": None,
@@ -568,8 +774,9 @@ def _run_local_in_workspace(
         "video_analysis": video_analysis,
         "highlights": all_highlights,
         "candidates": highlights_result.get("candidates", all_highlights),
-        "analysis_summary": highlights_result.get("analysis_summary", {}),
+        "analysis_summary": summary,
         "shorts": shorts,
+        "ai": {key: summary[key] for key in ("provider", "model", "machine", "endpoint") if summary.get(key)},
     }
 
 
@@ -627,6 +834,7 @@ def generate_shorts(
     ollama_model: Optional[str] = None,
     llm_provider: Optional[str] = None,
     llm_model: Optional[str] = None,
+    copy_model: Optional[str] = None,
     framing: str = "full_blur",
     caption_position: str = "bottom",
     caption_highlight_color: str = "yellow",
@@ -640,6 +848,11 @@ def generate_shorts(
     analysis_depth: str = "deep",
     analysis_callback=None,
     branding_settings: Optional[Dict] = None,
+    ollama_machine: Optional[str] = None,
+    ollama_endpoint: Optional[str] = None,
+    activity_callback=None,
+    vision_model: Optional[str] = None,
+    min_clip_seconds: Optional[int] = None,
 ) -> Dict:
     """Run the full pipeline and return a structured result.
 
@@ -673,17 +886,26 @@ def generate_shorts(
             require_openai_key()
         elif provider == "gemini":
             require_gemini_key()
+        elif provider == "xai":
+            require_xai_key()
         elif provider == "ollama":
             from .local.llm import check_ollama
+            from .ollama_machines import resolve_machine
 
-            check_ollama(model=llm_model or ollama_model)
+            machine_spec = resolve_machine(ollama_machine)
+            if ollama_endpoint and str(ollama_endpoint).strip() not in {"", machine_spec["endpoint"]}:
+                raise ValueError("The selected Ollama endpoint does not match the selected machine.")
+            check_ollama(model=llm_model or ollama_model, base_url=machine_spec["base_url"])
         else:
-            raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'ollama', 'openai', or 'gemini'.")
+            raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'ollama', 'openai', 'gemini', or 'xai'.")
         return _run_local(
             youtube_url, num_clips, aspect_ratio, download_format, language,
             captions=captions, progress_callback=progress_callback,
             cancel_event=cancel_event, ollama_model=ollama_model,
             llm_provider=provider, llm_model=llm_model or ollama_model,
+            copy_model=copy_model,
+            ollama_machine=ollama_machine, ollama_endpoint=ollama_endpoint,
+            activity_callback=activity_callback,
             framing=framing,
             caption_position=caption_position,
             caption_highlight_color=caption_highlight_color,
@@ -697,6 +919,8 @@ def generate_shorts(
             analysis_depth=analysis_depth,
             analysis_callback=analysis_callback,
             branding_settings=branding_settings,
+            vision_model=vision_model,
+            min_clip_seconds=min_clip_seconds,
         )
     if mode == "api":
         require_api_key()

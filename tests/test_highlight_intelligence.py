@@ -8,14 +8,35 @@ from shorts_generator.highlight_scoring import (
     DEFAULT_SCORE_WEIGHTS, select_diverse_highlights, weighted_score,
 )
 from shorts_generator.highlights import (
-    _sanitize_anchored_highlights, detect_content_type, get_candidate_pool_size, get_highlights,
-    validate_clip_count,
+    HIGHLIGHT_PROMPT_VERSION, _sanitize_anchored_highlights, call_highlight_api,
+    detect_content_type, get_candidate_pool_size, get_highlights, validate_clip_count,
 )
 from shorts_generator.pipeline import _research_cache_signature
 from shorts_generator.local.video_analysis import analyze_video_structure
 
 
 class HighlightIntelligenceTests(unittest.TestCase):
+    def test_small_model_prompt_is_a_gaming_checklist(self):
+        seen = []
+        call_highlight_api(
+            "unused", {"content_type": "other", "density": "medium"}, 120, num_clips=1,
+            segments=[
+                {"start": 0.0, "end": 30.0, "text": "He stole the car."},
+                {"start": 30.0, "end": 70.0, "text": "The tracker was on it."},
+            ],
+            llm_fn=lambda prompt: seen.append(prompt) or '{"highlights":[]}',
+            allow_empty=True,
+        )
+        prompt = seen[0].casefold()
+        self.assertEqual(HIGHLIGHT_PROMPT_VERSION, 6)
+        self.assertIn("5 to 7 words", prompt)
+        self.assertIn("a slash", prompt)
+        self.assertIn("gaming channel", prompt)
+        self.assertIn("crash, fail, glitch", prompt)
+        self.assertIn("chase, heist, fight", prompt)
+        self.assertIn("menus, loading, quiet travel", prompt)
+        self.assertIn("start_segment", prompt)
+        self.assertNotIn("podcast", prompt)
     def test_content_classifier_samples_across_the_entire_transcript_and_validates_output(self):
         transcript = {
             "duration": 1000.0,

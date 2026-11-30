@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 import mimetypes
 import os
 import re
@@ -12,16 +13,15 @@ import uuid
 import webbrowser
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
-
-import requests
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .config import (
-    CLIP_OUTPUT_DIR, GEMINI_API_KEY, GEMINI_MODEL, LLM_PROVIDER, LOCAL_OUTPUT_DIR,
-    OLLAMA_BASE_URL, OLLAMA_HTTP_HEADERS, OLLAMA_MODEL, OLLAMA_VISION_MODEL, OPENAI_API_KEY, OPENAI_MODEL,
-    require_gemini_key, require_openai_key, resolve_clip_output_dir,
+    CLIP_OUTPUT_DIR, GEMINI_MODEL, LLM_PROVIDER, LOCAL_OUTPUT_DIR,
+    OLLAMA_MODEL, OLLAMA_VISION_MODEL, OPENAI_MODEL, XAI_MODEL,
+    require_gemini_key, require_openai_key, require_xai_key, resolve_clip_output_dir,
 )
 from .ai_resources import (
     AI_CONFIG_DIR, AI_LOGS_DIR, AI_ROOT, AI_TEMP_DIR, PROJECT_ROOT, CACHE_PROCESSING,
@@ -30,8 +30,11 @@ from .ai_resources import (
     read_ai_logs, read_ai_settings, save_model_inventory, save_selected_models,
     selected_text_model, selected_vision_model,
 )
-from .pipeline import generate_shorts
-from .highlights import MIN_CLIP_SECONDS, ensure_minimum_clip_duration, validate_clip_count
+from .clipped_ranges import remember_clipped_ranges
+from .uploaded_clips import match_upload, remember_upload, seed_uploaded_clips
+from .model_router import route_grok_models, route_models
+from .pipeline import _safe_folder_part, generate_shorts
+from .highlights import MIN_CLIP_SECONDS, _format_hook_title, ensure_minimum_clip_duration, normalize_min_clip_seconds, validate_clip_count
 from .branding import (
     DEFAULT_BRANDING_SETTINGS, branding_combinations, discover_branding_assets,
     normalize_branding_settings, public_branding_meta,
@@ -42,8 +45,16 @@ from .local.clipper import (
     crop_clip_local, find_caption_font_file, probe_video,
 )
 from .upload_metadata import build_upload_metadata
+from .youtube_schedule import (
+    assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state,
+    exchange_authorization_code, parse_youtube_copy, upload_scheduled_video, youtube_copy_prompt,
+)
 from .r2_storage import presigned_download_url, upload_clip, upload_enabled
 from .url_validation import validate_youtube_url
+from .ollama_machines import (
+    local_standalone_mode, machine_catalog, parse_provider_choice, resolve_machine,
+    resolve_vision_model, select_vision_model,
+)
 
 
 class _BestEffortTextStream:
@@ -162,6 +173,7 @@ def _options_with_current_render_settings(job_options: dict) -> dict:
 STATE_ROOT = Path(AI_TEMP_DIR).resolve()
 HISTORY_DIR = AI_ROOT / "History"
 HISTORY_INDEX_PATH = HISTORY_DIR / "index.json"
+ACTIVE_JOB_PATH = AI_CONFIG_DIR / "active-job.json"
 JOBS: dict[str, dict] = {}
 ACTIVE_JOB: str | None = None
 LOCK = threading.RLock()
@@ -176,6 +188,84 @@ PROGRESS_RANGES = {
     "uploading": (99.0, 99.8),
     "complete": (100.0, 100.0),
 }
+
+
+def _recovery_record(job: dict) -> dict:
+    options = dict(job.get("options") or {})
+    return {
+        "id": str(job.get("id") or ""),
+        "options": options,
+        "status": job.get("status"),
+        "stage": job.get("stage"),
+        "progress": job.get("progress"),
+        "overall_progress": job.get("overall_progress", 0),
+        "message": job.get("message", ""),
+        "started_at": job.get("started_at"),
+        "updated_at": job.get("updated_at"),
+        "finished_at": job.get("finished_at"),
+        "error": job.get("error"),
+        "logs": list(job.get("logs") or [])[-20:],
+        "output_folder": job.get("output_folder"),
+        "analysis": dict(job.get("analysis") or {}),
+    }
+
+
+def _write_job_recovery(job: dict, path: Path | None = None) -> None:
+    """Remember an unfinished job so a restart can show that it stopped."""
+    target = path or ACTIVE_JOB_PATH
+    status = str(job.get("status") or "")
+    try:
+        if status in {"complete", "failed", "cancelled"}:
+            target.unlink(missing_ok=True)
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(_recovery_record(job), ensure_ascii=False), encoding="utf-8")
+        temporary.replace(target)
+    except OSError:
+        pass
+
+
+def recover_unfinished_job(path: Path | None = None) -> dict | None:
+    """Load a job that was still running when the dashboard last stopped."""
+    target = path or ACTIVE_JOB_PATH
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(data, dict) or not re.fullmatch(r"[0-9a-fA-F]{32}", str(data.get("id") or "")):
+        return None
+    status = str(data.get("status") or "")
+    if status in {"complete", "failed", "cancelled"}:
+        return None
+    if status != "interrupted":
+        data["status"] = "interrupted"
+        data["stage"] = "interrupted"
+        data["error"] = "The dashboard stopped before this job finished. Source files were kept. Start the clip again."
+        data["message"] = data["error"]
+        _write_job_recovery(data, target)
+    data["cancel_event"] = threading.Event()
+    data.setdefault("logs", [])
+    data.setdefault("analysis", {})
+    data.setdefault("result", None)
+    data.setdefault("started_at", time.time())
+    JOBS[str(data["id"])] = data
+    _write_job_recovery(data, target)
+    return data
+
+
+def _record_ai_trace(job: dict, phase: str, text: str) -> None:
+    """Keep the newest model activity for the dashboard's live window."""
+    safe_phase = str(phase or "working")
+    if safe_phase not in {"working", "thinking", "answer"}:
+        safe_phase = "working"
+    with LOCK:
+        job["ai_trace"] = {
+            "phase": safe_phase,
+            "model": str((job.get("options") or {}).get("model") or ""),
+            "text": _redact_secrets(str(text or ""))[-4000:],
+            "updated_at": time.time(),
+        }
 
 
 def _event(job: dict, stage: str, percent, message: str, analysis: dict | None = None) -> None:
@@ -204,76 +294,111 @@ def _event(job: dict, stage: str, percent, message: str, analysis: dict | None =
         job["logs"].append({"time": time.time(), "stage": stage, "message": safe_message})
         job["logs"] = job["logs"][-60:]
     append_ai_log(timestamp, stage, safe_message)
+    _write_job_recovery(job)
 
 
-def _ollama_status() -> dict:
-    text_model = selected_text_model(OLLAMA_MODEL)
+def _format_inventory(items: list[dict]) -> list[dict]:
+    formatted = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        record = dict(item)
+        record["size_display"] = format_bytes(int(item.get("size") or 0))
+        formatted.append(record)
+    return formatted
+
+
+def _ollama_status(machine: str = "runpod") -> dict:
+    """Probe one Ollama machine. An offline machine does not change the others."""
+    spec = resolve_machine(machine)
+    if spec.get("available") is False:
+        reason = spec.get("unavailable_reason") or f"Offline · {spec['label']} is not available."
+        return {
+            "reachable": False,
+            "provider": "ollama",
+            "machine": spec["id"],
+            "endpoint": spec["endpoint"],
+            "label": spec["label"],
+            "short_label": spec["short_label"],
+            "configured_model": "",
+            "models": [],
+            "checked": True,
+            "model_inventory": [],
+            "loaded_models": [],
+            "message": reason,
+            "vision_model": "",
+            "vision_configured": False,
+            "vision_available": False,
+            "vision_message": reason,
+            "server_url": "",
+            "version": "",
+            "model_count": 0,
+            "executable": "",
+            "models_directory": "",
+        }
+    text_model = selected_text_model(OLLAMA_MODEL) if spec["id"] in {"runpod", "desktop"} else ""
     vision_model = selected_vision_model(OLLAMA_VISION_MODEL)
-    result = {"reachable": False, "provider": LLM_PROVIDER, "configured_model": text_model,
-              "models": [], "model_inventory": [], "loaded_models": [], "message": "",
-              "vision_model": vision_model, "vision_configured": bool(vision_model),
-              "vision_available": False, "server_url": OLLAMA_BASE_URL,
-              "executable": str(OLLAMA_EXECUTABLE), "models_directory": str(OLLAMA_MODELS_DIR)}
-    try:
-        response = requests.get(
-            f"{OLLAMA_BASE_URL}/api/tags",
-            timeout=12,
-            **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
-        )
-        response.raise_for_status()
-        raw_models = [item for item in response.json().get("models", []) if isinstance(item, dict)]
-        names = [str(item.get("name") or item.get("model") or "") for item in raw_models]
-        inventory = [{
-            "name": str(item.get("name") or item.get("model") or ""),
-            "size": int(item.get("size") or 0),
-            "size_display": format_bytes(int(item.get("size") or 0)),
-            "modified_at": item.get("modified_at"),
-            "digest": str(item.get("digest") or "")[:16],
-        } for item in raw_models]
-        text_models = sorted(name for name in names if name and "-vl" not in name.lower() and ":vl" not in name.lower())
-        result["reachable"] = True
-        result["models"] = text_models
-        result["model_inventory"] = inventory
-        result["vision_available"] = bool(vision_model and vision_model in names)
-        result["vision_message"] = (
-            f"Ollama vision ready · {vision_model}" if result["vision_available"]
-            else (f"Install {vision_model} on the configured Ollama server to enable frame descriptions."
-                  if vision_model else "Optional local vision model is not configured.")
-        )
-        try:
-            ps_response = requests.get(
-                f"{OLLAMA_BASE_URL}/api/ps",
-                timeout=5,
-                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+    from .local.llm import probe_ollama
+    probed = probe_ollama(spec["base_url"])
+    inventory = _format_inventory(probed.get("model_inventory") or [])
+    loaded = _format_inventory(probed.get("loaded_models") or [])
+    chosen_vision, vision_message = select_vision_model(spec["id"], vision_model, inventory)
+    result = {
+        "reachable": bool(probed.get("reachable")),
+        "provider": "ollama",
+        "machine": spec["id"],
+        "endpoint": spec["endpoint"],
+        "label": spec["label"],
+        "short_label": spec["short_label"],
+        "configured_model": text_model if text_model in (probed.get("models") or []) else ((probed.get("models") or [""])[0]),
+        "models": list(probed.get("models") or []),
+        "checked": True,
+        "model_inventory": inventory,
+        "loaded_models": loaded,
+        "message": probed.get("message") or "",
+        "vision_model": chosen_vision,
+        "vision_configured": bool(vision_model),
+        "vision_available": bool(chosen_vision),
+        "vision_message": vision_message,
+        "server_url": spec["base_url"],
+        "version": probed.get("version") or "",
+        "model_count": len(inventory),
+        "executable": str(OLLAMA_EXECUTABLE) if spec["id"] == "runpod" or (local_standalone_mode() and spec["id"] == "desktop") else "",
+        "models_directory": str(OLLAMA_MODELS_DIR) if spec["id"] == "runpod" or (local_standalone_mode() and spec["id"] == "desktop") else "",
+    }
+    if not result["reachable"]:
+        result["configured_model"] = text_model
+        if local_standalone_mode() and spec["id"] == "desktop":
+            result["message"] = (
+                f"Offline · {spec['label']} · {spec['endpoint']}. "
+                "Local Ollama is not responding at http://127.0.0.1:11434. "
+                "Start Ollama on this PC. This session does not use the reverse tunnel."
             )
-            ps_response.raise_for_status()
-            result["loaded_models"] = [{
-                "name": str(item.get("name") or item.get("model") or ""),
-                "size": int(item.get("size") or 0),
-                "size_display": format_bytes(int(item.get("size") or 0)),
-                "expires_at": item.get("expires_at"),
-            } for item in ps_response.json().get("models", []) if isinstance(item, dict)]
-        except (requests.RequestException, ValueError, TypeError):
-            result["loaded_models"] = []
-        try:
-            version_response = requests.get(
-                f"{OLLAMA_BASE_URL}/api/version",
-                timeout=5,
-                **({"headers": OLLAMA_HTTP_HEADERS} if OLLAMA_HTTP_HEADERS else {}),
+        elif spec["id"] == "runpod":
+            result["message"] = (
+                f"Offline · {spec['label']} · {spec['endpoint']}. "
+                f"RunPod Ollama is not responding at {spec['base_url']}."
             )
-            version_response.raise_for_status()
-            result["version"] = str(version_response.json().get("version") or "Unknown")
-        except (requests.RequestException, ValueError, TypeError):
-            result["version"] = "Unknown"
-        result["message"] = "Ollama is ready." if text_models else "Ollama is running, but no text models are installed on the configured server."
-        save_model_inventory(inventory, result["loaded_models"], result["version"])
-    except (requests.RequestException, ValueError):
-        result["message"] = f"Cannot reach the configured Ollama server at {OLLAMA_BASE_URL}. Check that the configured Ollama server is running and reachable."
+        else:
+            result["message"] = (
+                f"Offline · {spec['label']} · {spec['endpoint']}. "
+                f"The SSH tunnel to {spec['base_url']} is not available. "
+                "Start Ollama on that computer and keep its private tunnel open."
+            )
+    elif spec["id"] == "runpod" or (local_standalone_mode() and spec["id"] == "desktop"):
+        save_model_inventory(inventory, loaded, result["version"])
     return result
 
 
+def _ollama_machine_status() -> list[dict]:
+    catalog = machine_catalog()
+    with ThreadPoolExecutor(max_workers=len(catalog)) as pool:
+        return list(pool.map(lambda spec: _ollama_status(spec["id"]), catalog))
+
+
 def _ai_overview() -> dict:
-    ollama = _ollama_status()
+    providers = _provider_status()
+    ollama = providers["ollama"]
     cache_items = {
         "whisper": {"path": str(CACHE_WHISPER), "bytes": directory_bytes(CACHE_WHISPER)},
         "vision": {"path": str(CACHE_VISION), "bytes": directory_bytes(CACHE_VISION)},
@@ -299,6 +424,8 @@ def _ai_overview() -> dict:
         "selected_text_model": selected_text_model(OLLAMA_MODEL),
         "selected_vision_model": selected_vision_model(OLLAMA_VISION_MODEL),
         "settings": settings,
+        "providers": providers,
+        "machines": providers["machines"],
     }
 
 
@@ -319,24 +446,111 @@ def _clear_safe_ai_caches() -> int:
     return removed_bytes
 
 
-def _key_configured(check) -> bool:
+def _key_problem(check) -> str:
     try:
         check()
-        return True
-    except RuntimeError:
-        return False
+    except RuntimeError as exc:
+        return str(exc)
+    return ""
+
+
+def _key_configured(check) -> bool:
+    return not _key_problem(check)
+
+
+_XAI_MODEL_CACHE = {"at": 0.0, "models": [], "error": ""}
+_XAI_LOCK = threading.Lock()
+
+
+def _xai_catalog(force: bool = False) -> tuple[list, str]:
+    """Live Grok model ids, reused for ten minutes so status polls stay local."""
+    now = time.time()
+    with _XAI_LOCK:
+        cached = _XAI_MODEL_CACHE
+        if not force and cached["at"] and now - cached["at"] < 600:
+            return list(cached["models"]), cached["error"]
+    error = ""
+    names = []
+    try:
+        from .local.llm import list_xai_models
+        names = list_xai_models()
+    except Exception as exc:
+        error = _redact_secrets(str(exc))[:240]
+        with _XAI_LOCK:
+            names = list(_XAI_MODEL_CACHE["models"])
+    with _XAI_LOCK:
+        _XAI_MODEL_CACHE["at"] = time.time()
+        _XAI_MODEL_CACHE["error"] = error
+        if names:
+            _XAI_MODEL_CACHE["models"] = list(names)
+        return list(names), error
+
+
+def _local_vision_model() -> str:
+    machine = "desktop" if local_standalone_mode() else "runpod"
+    status = _ollama_status(machine)
+    for item in status.get("model_inventory") or []:
+        if item.get("vision") and item.get("name"):
+            return str(item["name"])
+    for name in status.get("models") or []:
+        lowered = str(name).casefold()
+        if "vl" in lowered or "vision" in lowered:
+            return str(name)
+    return ""
+
+
+def _xai_work_plan(mode: str, manual_model: str = "") -> dict:
+    names, error = _xai_catalog(force=False)
+    if error or not names:
+        raise ValueError(error or "Grok did not return a model list.")
+    plan = route_grok_models(names, mode, manual_model)
+    vision = _local_vision_model()
+    if vision:
+        plan["vision_model"] = vision
+        plan["summary"] += f" Frames use {vision}."
+    return plan
 
 
 def _provider_status() -> dict:
-    ollama = _ollama_status()
+    machines = _ollama_machine_status()
+    by_id = {item["machine"]: item for item in machines}
+    primary_machine = "desktop" if local_standalone_mode() else "runpod"
+    ollama = by_id.get(primary_machine) or _ollama_status(primary_machine)
     gemini_ready = _key_configured(require_gemini_key)
     openai_ready = _key_configured(require_openai_key)
+    xai_problem = _key_problem(require_xai_key)
+    xai_ready = not xai_problem
+    xai_models, xai_error = _xai_catalog(force=False) if xai_ready else ([], "")
+    xai_model = XAI_MODEL if XAI_MODEL in xai_models else (xai_models[0] if xai_models else XAI_MODEL)
+    if xai_error:
+        xai_message = xai_error
+    elif xai_ready and xai_models:
+        xai_message = f"Grok key is ready. {len(xai_models)} models."
+    elif xai_ready:
+        xai_message = "Grok key is ready."
+    else:
+        xai_message = xai_problem or "Add XAI_API_KEY to the project .env file. xAI keys start with xai-."
+    if LLM_PROVIDER == "gemini":
+        default = "gemini"
+    elif LLM_PROVIDER == "openai":
+        default = "openai"
+    elif LLM_PROVIDER == "xai":
+        default = "xai"
+    elif local_standalone_mode():
+        default = "ollama:desktop"
+    else:
+        default = "ollama:runpod"
     return {
-        "default": LLM_PROVIDER if LLM_PROVIDER in PROVIDER_MODEL_CHOICES else "ollama",
+        "default": default if default != "ollama:runpod" or "ollama" in PROVIDER_MODEL_CHOICES else "ollama:runpod",
         "ollama": ollama,
+        "ollama:runpod": by_id.get("runpod", ollama),
+        "ollama:desktop": by_id.get("desktop") or _ollama_status("desktop"),
+        "ollama:laptop": by_id.get("laptop") or _ollama_status("laptop"),
+        "machines": machines,
         "gemini": {
             "reachable": None,
             "configured": gemini_ready,
+            "label": "Gemini API",
             "models": list(GEMINI_MODEL_CHOICES),
             "configured_model": GEMINI_MODEL,
             "message": "Gemini key is ready." if gemini_ready else "Add GEMINI_API_KEY to the project .env file.",
@@ -344,27 +558,51 @@ def _provider_status() -> dict:
         "openai": {
             "reachable": None,
             "configured": openai_ready,
+            "label": "OpenAI API",
             "models": list(OPENAI_MODEL_CHOICES),
             "configured_model": OPENAI_MODEL,
             "message": "OpenAI key is ready." if openai_ready else "Add OPENAI_API_KEY to the project .env file.",
+        },
+        "xai": {
+            "reachable": None,
+            "configured": xai_ready and bool(xai_models) and not xai_error,
+            "label": "Grok",
+            "models": xai_models,
+            "configured_model": xai_model,
+            "message": xai_message,
         },
     }
 
 
 def _job_vision_function(options: dict):
-    model = selected_vision_model(OLLAMA_VISION_MODEL)
-    if not model:
+    """Frame description stays on the job's machine, or RunPod for a cloud text job."""
+    configured = selected_vision_model(OLLAMA_VISION_MODEL)
+    provider = str((options or {}).get("provider") or "ollama").strip().lower()
+    machine = "runpod" if provider != "ollama" else str((options or {}).get("machine") or "runpod")
+    selected_model = str((options or {}).get("model") or "") if provider == "ollama" else ""
+    if not configured and not selected_model:
+        return None
+    try:
+        spec = resolve_machine(machine)
+    except ValueError:
+        return None
+    status = _ollama_status(spec["id"])
+    chosen, _message = resolve_vision_model(
+        spec["id"], selected_model, configured, status.get("model_inventory") or [],
+    )
+    if not chosen:
         return None
     from .local.llm import call_ollama_vision
-    def inspect(prompt, images):
-        return call_ollama_vision(prompt, images, model=model)
-    inspect.cache_key = model
+    base_url = spec["base_url"]
+    def inspect(prompt, images, _model=chosen, _url=base_url):
+        return call_ollama_vision(prompt, images, model=_model, base_url=_url)
+    inspect.cache_key = f"{spec['id']}:{chosen}"
     return inspect
 
 
 def _redact_secrets(message: str) -> str:
     for name in (
-        "MUAPI_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+        "MUAPI_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY",
         "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "CLIPPER_WORKER_TOKEN",
         "CLIPPER_API_TOKEN", "CLIPPER_LOCAL_COMPANION_TOKEN",
     ):
@@ -386,6 +624,21 @@ def _copy_clip_to_r2(job: dict, clip: dict, clip_number: int) -> bool:
             f"Clip {clip_number} upload failed ({type(exc).__name__}); local clip was kept.",
         )
         return False
+
+
+def _clip_download_name(title: str, suffix: str) -> str:
+    """Turn a clip title into a Windows file name, keeping both hook lines."""
+    text = str(title or "").replace(" / ", " - ").replace("/", " - ").replace("|", " - ")
+    return f"{_safe_folder_part(text, 'Clip', limit=80)}{suffix}"
+
+
+def _content_disposition(filename: str) -> str:
+    """Name a played file without forcing the browser to download it."""
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "", ascii_name).strip(" .") or "clip"
+    if "." not in ascii_name and "." in filename:
+        ascii_name += Path(filename).suffix
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 def _clip_records(job: dict) -> list[dict]:
@@ -420,7 +673,7 @@ def _clip_records(job: dict) -> list[dict]:
             "evidence": clip.get("source_evidence", clip.get("evidence", [])),
             "accepted": bool(upload.get("accepted", True)),
             "source_index": source_index,
-            "url": f"/api/jobs/{job['id']}/clips/{source_index}/video",
+            "url": f"/api/jobs/{job['id']}/clips/{source_index}/video?v={int(os.path.getmtime(path))}",
             "r2_download_url": f"/api/jobs/{job['id']}/clips/{source_index}/r2-download" if clip.get("r2_object_key") else None,
             "srt_url": f"/api/jobs/{job['id']}/clips/{source_index}/srt" if clip.get("captions_path") else None,
             "ass_url": f"/api/jobs/{job['id']}/clips/{source_index}/ass" if clip.get("styled_captions_path") else None,
@@ -441,6 +694,11 @@ def _upload_package(job: dict) -> dict:
             "title": metadata.get("title") or clip.get("title") or "Clip",
             "description": metadata.get("description", ""),
             "hashtags": metadata.get("hashtags", []),
+            "tags": metadata.get("tags", []),
+            "category_id": metadata.get("category_id", "20"),
+            "publish_at": metadata.get("publish_at", ""),
+            "youtube_status": metadata.get("youtube_status", ""),
+            "youtube_video_id": metadata.get("youtube_video_id", ""),
             "thumbnail_hooks": metadata.get("thumbnail_hooks", []),
             "selected_thumbnail_hook": metadata.get("selected_thumbnail_hook", 0),
             "accepted": bool(metadata.get("accepted", True)),
@@ -578,7 +836,8 @@ def _import_legacy_output_history() -> None:
             started = min(timestamps)
             options = {"url": str(package.get("source_url") or ""), "num_clips": len(shorts),
                        "aspect_ratio": "9:16", "quality": "2160", "captions": True,
-                        "provider": "ollama", "model": selected_text_model(OLLAMA_MODEL),
+                        "provider": "ollama", "machine": "runpod", "endpoint": "runpod-ollama",
+                        "model": selected_text_model(OLLAMA_MODEL),
                         "output_dir": str(output_root), "framing": "full_blur", "caption_position": "bottom",
                         "caption_font_size": 50, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
                         "caption_outline": 1, "caption_shadow": 2,
@@ -596,6 +855,17 @@ def _import_legacy_output_history() -> None:
             known_folders.add(str(resolved_folder).casefold())
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, json.JSONDecodeError):
             continue
+
+
+def _remember_job_ranges(job: dict, clips: list) -> None:
+    """Save rendered timestamps so a later job on this video skips them."""
+    source = str((job.get("options") or {}).get("url") or "").strip()
+    if not source:
+        return
+    try:
+        remember_clipped_ranges(source, clips)
+    except OSError:
+        pass
 
 
 def _persist_history_job(job: dict) -> None:
@@ -730,7 +1000,61 @@ def _persist_history_safely(job: dict) -> None:
         append_ai_log(time.strftime("%Y-%m-%d %H:%M:%S"), "history", job["history_error"])
 
 
+def _apply_upload_ledger(job: dict) -> None:
+    """Mark clips that already have a YouTube video so Schedule will not send them again."""
+    if not job or job.get("status") != "complete":
+        return
+    try:
+        seed_uploaded_clips(HISTORY_DIR, (OUTPUT_ROOT, LEGACY_OUTPUT_ROOT))
+    except OSError:
+        pass
+    source = str((job.get("options") or {}).get("url") or "")
+    changed = False
+    for clip in (job.get("result") or {}).get("shorts") or []:
+        if not isinstance(clip, dict):
+            continue
+        metadata = clip.setdefault("upload_metadata", {})
+        if not isinstance(metadata, dict):
+            metadata = {}
+            clip["upload_metadata"] = metadata
+        video_id = str(metadata.get("youtube_video_id") or "").strip()
+        if video_id:
+            metadata["youtube_status"] = "scheduled"
+            if not match_upload(source=source, start=clip.get("start_time"), end=clip.get("end_time"), file_path=clip.get("clip_url") or ""):
+                remember_upload(
+                    source=source,
+                    start=clip.get("start_time"),
+                    end=clip.get("end_time"),
+                    file_path=clip.get("clip_url") or "",
+                    video_id=video_id,
+                    title=metadata.get("title") or clip.get("title") or "",
+                    publish_at=metadata.get("publish_at") or "",
+                )
+            continue
+        known = match_upload(
+            source=source,
+            start=clip.get("start_time"),
+            end=clip.get("end_time"),
+            file_path=clip.get("clip_url") or "",
+        )
+        if not known:
+            continue
+        metadata["youtube_video_id"] = known.get("youtube_video_id") or ""
+        metadata["youtube_status"] = "scheduled"
+        metadata["youtube_error"] = ""
+        if known.get("publish_at") and not metadata.get("publish_at"):
+            metadata["publish_at"] = known["publish_at"]
+        changed = True
+    if changed:
+        try:
+            _persist_upload_package(job)
+            _persist_history_safely(job)
+        except (OSError, ValueError, TypeError):
+            pass
+
+
 def _public_job(job: dict) -> dict:
+    _apply_upload_ledger(job)
     now = job.get("finished_at") or time.time()
     result = job.get("result") or {}
     candidates = []
@@ -756,13 +1080,15 @@ def _public_job(job: dict) -> dict:
         "analysis_summary": dict(result.get("analysis_summary", {})),
         "candidates": candidates,
         "options": {k: v for k, v in job["options"].items() if k != "url"},
+        "ai_trace": dict(job.get("ai_trace") or {}),
     }
 
 
 def _run_job(job: dict) -> None:
     global ACTIVE_JOB
     try:
-        _event(job, "downloading", None, "Checking and preparing the YouTube source")
+        opening = str(job["options"].get("ai_plan") or "Checking and preparing the YouTube source")
+        _event(job, "downloading", None, opening)
         result = generate_shorts(
             job["options"]["url"], num_clips=job["options"]["num_clips"],
             aspect_ratio=job["options"]["aspect_ratio"],
@@ -771,6 +1097,9 @@ def _run_job(job: dict) -> None:
             ollama_model=job["options"]["model"] if job["options"]["provider"] == "ollama" else None,
             llm_provider=job["options"]["provider"],
             llm_model=job["options"]["model"],
+            copy_model=job["options"].get("copy_model") or None,
+            ollama_machine=job["options"].get("machine") if job["options"]["provider"] == "ollama" else None,
+            ollama_endpoint=job["options"].get("endpoint") if job["options"]["provider"] == "ollama" else None,
             framing=job["options"]["framing"],
             caption_position=job["options"]["caption_position"],
             caption_highlight_color=job["options"]["caption_highlight_color"],
@@ -789,6 +1118,9 @@ def _run_job(job: dict) -> None:
             ),
             cancel_event=job["cancel_event"],
             progress_callback=lambda stage, percent, message: _event(job, stage, percent, message),
+            activity_callback=lambda phase, text: _record_ai_trace(job, phase, text),
+            vision_model=job["options"].get("vision_model") or None,
+            min_clip_seconds=job["options"].get("min_clip_seconds"),
         )
         if job["cancel_event"].is_set():
             raise RuntimeError("Job cancelled by user.")
@@ -812,6 +1144,7 @@ def _run_job(job: dict) -> None:
                 clip,
                 job["options"]["aspect_ratio"],
             )
+        assign_hourly_schedule([clip["upload_metadata"] for clip in successful if clip.get("upload_metadata", {}).get("accepted", True)])
         if upload_enabled():
             _event(job, "uploading", 0, "Copying finished clips to your private Cloudflare R2 bucket")
             uploaded = 0
@@ -871,6 +1204,101 @@ def _run_job(job: dict) -> None:
             _persist_history_safely(job)
 
 
+def _edited_hook_title(body: dict, clip: dict) -> str:
+    """Use the title from this edit when the page sent one."""
+    if "title" in body and body.get("title") is not None:
+        title = " ".join(str(body.get("title") or "").split()).strip()
+        if not title or len(title) > 100:
+            raise ValueError("The clip title must be 1-100 characters.")
+        return title
+    saved = (clip.get("upload_metadata") or {}).get("title") or clip.get("hook_title") or clip.get("title") or ""
+    return " ".join(str(saved).split()).strip()
+
+
+def _youtube_tags_from_title(title: str, youtube_format: str) -> list[str]:
+    tags = ["Gaming"]
+    if youtube_format == "short":
+        tags.append("Shorts")
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9']{2,24}", title):
+        clean = re.sub(r"[^A-Za-z0-9]", "", word)
+        if len(clean) < 4 or clean.casefold() in {"this", "that", "with", "from", "your", "they", "them", "have", "what", "when"}:
+            continue
+        label = clean if clean.isupper() else clean[:1].upper() + clean[1:]
+        if label.casefold() not in {item.casefold() for item in tags}:
+            tags.append(label)
+        if len(tags) >= 8:
+            break
+    return tags
+
+
+def _latest_complete_job() -> Optional[dict]:
+    _import_legacy_output_history()
+    if not JOBS:
+        history = _read_history_index()
+        if history:
+            _restore_history_job(str(history[0].get("id", "")))
+    with LOCK:
+        finished = [job for job in JOBS.values() if job.get("status") == "complete" and (job.get("result") or {}).get("shorts")]
+    if not finished:
+        return None
+    return max(finished, key=lambda item: item.get("finished_at") or item.get("started_at") or 0)
+
+
+def _youtube_queue() -> dict:
+    status = connection_status()
+    status["redirect_uri"] = f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback"
+    job = _latest_complete_job()
+    if job:
+        _apply_upload_ledger(job)
+    if job:
+        shorts = (job.get("result") or {}).get("shorts", [])
+        pending = [clip.setdefault("upload_metadata", {}) for clip in shorts if not (clip.get("upload_metadata") or {}).get("publish_at")]
+        if pending:
+            assign_hourly_schedule(pending)
+        shortened = False
+        for clip in shorts:
+            metadata = clip.setdefault("upload_metadata", {})
+            current = str(metadata.get("title") or clip.get("hook_title") or clip.get("title") or "")
+            short = _format_hook_title(current)
+            if short and short != current:
+                metadata["title"] = short
+                clip["title"] = short
+                clip["hook_title"] = short
+                shortened = True
+        if pending or shortened:
+            try:
+                _persist_upload_package(job)
+            except (OSError, ValueError):
+                pass
+    clips = []
+    if job:
+        for record in _clip_records(job):
+            upload = record.get("upload") or {}
+            clips.append({
+                "index": record["source_index"],
+                "title": upload.get("title") or record.get("title") or "Clip",
+                "description": upload.get("description") or "",
+                "hashtags": upload.get("hashtags") or [],
+                "tags": upload.get("tags") or _youtube_tags_from_title(upload.get("title") or record.get("title") or "", upload.get("youtube_format") or "short"),
+                "category_label": upload.get("category_label") or "Gaming",
+                "category_id": upload.get("category_id") or "20",
+                "privacy_status": "private",
+                "made_for_kids": False,
+                "youtube_format": upload.get("youtube_format") or "short",
+                "publish_at": upload.get("publish_at") or "",
+                "publish_at_utc": upload.get("publish_at_utc") or "",
+                "youtube_status": upload.get("youtube_status") or "ready",
+                "youtube_video_id": upload.get("youtube_video_id") or "",
+                "youtube_error": upload.get("youtube_error") or "",
+                "accepted": bool(upload.get("accepted", True)),
+                "duration": record.get("duration"),
+                "url": record.get("url") or "",
+                "width": record.get("width"),
+                "height": record.get("height"),
+            })
+    return {"job_id": job.get("id") if job else "", "source_url": (job or {}).get("options", {}).get("url", ""), "clips": clips, **status}
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "RiSoCaClipper/1.0"
 
@@ -903,7 +1331,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path: Path, content_type: str):
+    def _send_file(self, path: Path, content_type: str, download_name: str | None = None):
         size = path.stat().st_size
         requested = self.headers.get("Range", "")
         start, end, status = 0, size - 1, 200
@@ -929,6 +1357,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
+        if download_name:
+            self.send_header("Content-Disposition", _content_disposition(download_name))
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -947,9 +1377,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _json(self, status: int, value):
         self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
-    def _read_json(self):
+    def _read_json(self, limit: int = 64 * 1024):
         length = int(self.headers.get("Content-Length", "0"))
-        if length < 1 or length > 64 * 1024:
+        if length < 1 or length > limit:
             raise ValueError("Request is empty or too large.")
         value = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(value, dict):
@@ -963,6 +1393,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if route == "/":
             page = Path(__file__).with_name("web").joinpath("dashboard.html")
             self._send(200, page.read_bytes(), "text/html; charset=utf-8")
+            return
+        if route == "/api/youtube":
+            self._json(200, _youtube_queue())
+            return
+        if route == "/api/youtube/connect":
+            self._youtube_connect()
+            return
+        if route == "/api/youtube/oauth/callback":
+            self._youtube_oauth_callback()
             return
         if route == "/api/status":
             _import_legacy_output_history()
@@ -978,6 +1417,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             "latest_job": _public_job(latest) if latest else None}
             response["providers"] = _provider_status()
             response["ollama"] = response["providers"]["ollama"]
+            youtube = connection_status()
+            youtube["redirect_uri"] = f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback"
+            response["youtube"] = youtube
             self._json(200, response)
             return
         if route == "/api/settings":
@@ -1063,7 +1505,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else "application/x-subrip; charset=utf-8" if kind == "srt"
             else "text/x-ssa; charset=utf-8"
         )
-        self._send_file(path, media)
+        upload = (clip or {}).get("upload_metadata") or {}
+        title = upload.get("title") or (clip or {}).get("hook_title") or (clip or {}).get("title") or ""
+        suffix = ".mp4" if kind == "video" else ".srt" if kind == "srt" else ".ass"
+        self._send_file(path, media, _clip_download_name(title, suffix))
 
     def _serve_upload_package(self, job_id: str):
         _restore_history_job(job_id)
@@ -1130,7 +1575,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else "application/x-subrip; charset=utf-8" if kind == "srt"
             else "text/x-ssa; charset=utf-8"
         )
-        self._send_file(path, media)
+        upload = (clip or {}).get("upload_metadata") or {}
+        title = upload.get("title") or (clip or {}).get("hook_title") or (clip or {}).get("title") or ""
+        suffix = ".mp4" if kind == "video" else ".srt" if kind == "srt" else ".ass"
+        self._send_file(path, media, _clip_download_name(title, suffix))
 
     def do_POST(self):
         if not self._allowed_local_request():
@@ -1163,6 +1611,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except (AttributeError, OSError) as exc:
                 self._json(500, {"error": f"Could not open output folder {OUTPUT_ROOT}: {exc}"})
             return
+        if route == "/api/ai/test":
+            self._test_ai_connection()
+            return
+        if route == "/api/ai/plan":
+            self._ai_plan()
+            return
         if route in {"/api/ai/settings", "/api/ai/open-folder", "/api/ai/clear-cache"}:
             self._ai_action(route)
             return
@@ -1170,6 +1624,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
             if SERVER:
                 threading.Thread(target=SERVER.shutdown, daemon=True).start()
+            return
+        if route == "/api/youtube/improve":
+            self._improve_youtube_copy()
+            return
+        if route == "/api/youtube/schedule":
+            self._schedule_youtube()
             return
         if route == "/api/jobs":
             self._start_job()
@@ -1205,6 +1665,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif action == "continue-local":
             options = dict(job["options"])
             options["provider"] = "ollama"
+            options["machine"] = "runpod"
+            options["endpoint"] = "runpod-ollama"
             options["model"] = selected_text_model(OLLAMA_MODEL)
             self._create_job(options)
         else:
@@ -1235,8 +1697,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if text_model not in status["models"]:
                 self._json(400, {"error": "Choose an installed Ollama text model."})
                 return
-            installed = {item["name"] for item in status["model_inventory"]}
-            vision_models = {name for name in installed if "-vl" in name.lower() or ":vl" in name.lower() or "vision" in name.lower()}
+            vision_models = {item["name"] for item in status["model_inventory"] if item.get("vision")}
             if vision_model and vision_model not in vision_models:
                 self._json(400, {"error": "Choose an installed vision-language model, or select None."})
                 return
@@ -1337,6 +1798,241 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)[:500]})
             return
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _youtube_connect(self) -> None:
+        redirect_uri = f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback"
+        try:
+            target = authorization_url(redirect_uri)
+        except RuntimeError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        self._redirect(target)
+
+    def _youtube_oauth_callback(self) -> None:
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        if (query.get("error") or [""])[0] or not consume_oauth_state(state) or not code:
+            self._redirect("/?youtube=denied")
+            return
+        try:
+            exchange_authorization_code(code, f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback")
+        except RuntimeError:
+            self._redirect("/?youtube=denied")
+            return
+        self._redirect("/?youtube=connected")
+
+    def _youtube_copy_model(self, models: list[str]) -> str:
+        inventory = [{"name": name, "vision": "vl" in name.casefold() or "vision" in name.casefold()} for name in models]
+        return route_models(inventory, "automatic")["copy_model"]
+
+    def _youtube_transcript(self, clip: dict) -> str:
+        parts = []
+        for item in clip.get("source_evidence") or clip.get("evidence") or []:
+            if isinstance(item, dict):
+                text = str(item.get("text") or item.get("quote") or "").strip()
+            else:
+                text = str(item or "").strip()
+            if text and text not in parts:
+                parts.append(text)
+        for key in ("hook", "hook_sentence", "description", "main_event", "payoff"):
+            text = " ".join(str(clip.get(key) or "").split())
+            if text and text not in parts:
+                parts.append(text)
+        return "\n".join(parts)[:2500]
+
+    def _improve_youtube_copy(self) -> None:
+        job = _latest_complete_job()
+        if not job:
+            self._json(404, {"error": "Finish a clip job before improving YouTube details."})
+            return
+        try:
+            body = self._read_json()
+            index = int(body.get("index", -1))
+            shorts = (job.get("result") or {}).get("shorts", [])
+            if index < 0 or index >= len(shorts):
+                raise ValueError("That clip is no longer in this job.")
+            clip = shorts[index]
+            metadata = dict(clip.get("upload_metadata") or {})
+            if metadata.get("youtube_video_id"):
+                raise ValueError("This clip is already scheduled on YouTube.")
+            current_title = " ".join(str(body.get("title") or metadata.get("title") or clip.get("title") or "").split())
+            current_description = str(body.get("description") or metadata.get("description") or "").strip()
+        except (ValueError, TypeError) as exc:
+            self._json(400, {"error": str(exc)[:300]})
+            return
+        machine_id = "desktop" if local_standalone_mode() else "runpod"
+        spec = resolve_machine(machine_id)
+        copy_prompt = youtube_copy_prompt({
+            "title": current_title,
+            "description": current_description,
+            "youtube_format": metadata.get("youtube_format") or "short",
+            "duration": clip.get("video_info", {}).get("duration") or "",
+            "transcript": self._youtube_transcript(clip),
+        })
+        job_options = job.get("options") or {}
+        grok_copy = str(job_options.get("copy_model") or "").strip() if job_options.get("provider") == "xai" else ""
+        try:
+            from .local.llm import call_local_llm
+
+            if grok_copy:
+                raw = call_local_llm(copy_prompt, model=grok_copy, provider="xai")
+            else:
+                if spec.get("available") is False:
+                    self._json(400, {"error": spec.get("unavailable_reason") or "The AI machine is offline."})
+                    return
+                status = _ollama_status(machine_id)
+                if not status.get("reachable") or not status.get("models"):
+                    self._json(400, {"error": status.get("message") or "Local AI is not available."})
+                    return
+                model = self._youtube_copy_model(list(status.get("models") or []))
+                raw = call_local_llm(
+                    copy_prompt,
+                    model=model,
+                    provider="ollama",
+                    base_url=spec["base_url"],
+                )
+            improved = parse_youtube_copy(raw, (metadata.get("youtube_format") or "short") == "short")
+        except (RuntimeError, ValueError, TypeError) as exc:
+            self._json(500, {"error": _redact_secrets(str(exc))[:300]})
+            return
+        tags = improved["tags"]
+        metadata.update({
+            "title": improved["title"],
+            "description": improved["description"],
+            "tags": tags,
+            "hashtags": [f"#{word.replace(' ', '')}" for word in tags[:8]],
+        })
+        clip["upload_metadata"] = metadata
+        clip["title"] = improved["title"]
+        clip["hook_title"] = improved["title"]
+        try:
+            _persist_upload_package(job)
+        except (OSError, ValueError):
+            pass
+        self._json(200, {"index": index, "model": model, **improved})
+
+    def _schedule_youtube(self) -> None:
+        job = _latest_complete_job()
+        if not job:
+            self._json(404, {"error": "Finish a clip job before scheduling YouTube uploads."})
+            return
+        status = connection_status()
+        if not status["connected"]:
+            self._json(400, {"error": "Add the missing YouTube values to .env: " + ", ".join(status["missing"])})
+            return
+        try:
+            body = self._read_json(256 * 1024)
+            updates = body.get("clips")
+            shorts = (job.get("result") or {}).get("shorts", [])
+            if not isinstance(updates, list) or not updates:
+                raise ValueError("Choose at least one clip to schedule.")
+            now = datetime.now().astimezone()
+            scheduled = []
+            for update in updates:
+                if not isinstance(update, dict):
+                    raise ValueError("Clip details are missing.")
+                index = int(update.get("index", -1))
+                if index < 0 or index >= len(shorts):
+                    raise ValueError("One of the clips is no longer in this job.")
+                clip = shorts[index]
+                metadata = dict(clip.get("upload_metadata") or {})
+                known = match_upload(
+                    source=(job.get("options") or {}).get("url") or "",
+                    start=clip.get("start_time"),
+                    end=clip.get("end_time"),
+                    file_path=clip.get("clip_url") or "",
+                )
+                if metadata.get("youtube_video_id") or known:
+                    if known and not metadata.get("youtube_video_id"):
+                        metadata["youtube_video_id"] = known.get("youtube_video_id") or ""
+                        if known.get("publish_at") and not metadata.get("publish_at"):
+                            metadata["publish_at"] = known["publish_at"]
+                    metadata["youtube_status"] = "scheduled"
+                    metadata["youtube_error"] = ""
+                    clip["upload_metadata"] = metadata
+                    continue
+                title = _format_hook_title(update.get("title") or "") or " ".join(str(update.get("title") or "").split())
+                description = str(update.get("description") or "").strip()
+                raw_tags = update.get("tags")
+                if isinstance(raw_tags, str):
+                    raw_tags = [part for part in re.split(r"[,#]+", raw_tags) if part.strip()]
+                tags = []
+                for tag in raw_tags or []:
+                    word = " ".join(str(tag).lstrip("#").split())[:30]
+                    if word and word.casefold() not in {item.casefold() for item in tags}:
+                        tags.append(word)
+                when = datetime.fromisoformat(str(update.get("publish_at") or ""))
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=now.tzinfo)
+                if not title or len(title) > 100:
+                    raise ValueError(f"Clip {index + 1} title must be 1-100 characters.")
+                if not description or len(description) > 5000:
+                    raise ValueError(f"Clip {index + 1} description must be 1-5000 characters.")
+                if when <= now + timedelta(minutes=2):
+                    raise ValueError(f"Clip {index + 1} must publish at least a few minutes from now.")
+                metadata.update({
+                    "title": title,
+                    "description": description,
+                    "tags": tags[:15],
+                    "hashtags": [f"#{word.replace(' ', '')}" for word in tags[:8]],
+                    "publish_at": when.isoformat(timespec="seconds"),
+                    "publish_at_utc": when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "category_id": "20",
+                    "category_label": "Gaming",
+                    "privacy_status": "private",
+                    "made_for_kids": False,
+                    "youtube_status": "uploading",
+                    "youtube_error": "",
+                })
+                clip["upload_metadata"] = metadata
+                clip["title"] = title
+                clip["hook_title"] = title
+                scheduled.append((clip, metadata))
+        except (ValueError, TypeError) as exc:
+            self._json(400, {"error": str(exc)[:300]})
+            return
+        if not scheduled:
+            try:
+                _persist_upload_package(job)
+                _persist_history_safely(job)
+            except (OSError, ValueError, TypeError):
+                pass
+            self._json(200, _youtube_queue())
+            return
+        source = (job.get("options") or {}).get("url") or ""
+        for clip, metadata in scheduled:
+            try:
+                video_id = upload_scheduled_video(Path(clip["clip_url"]), metadata)
+                metadata["youtube_video_id"] = video_id
+                metadata["youtube_status"] = "scheduled"
+                metadata["youtube_error"] = ""
+                remember_upload(
+                    source=source,
+                    start=clip.get("start_time"),
+                    end=clip.get("end_time"),
+                    file_path=clip.get("clip_url") or "",
+                    video_id=video_id,
+                    title=metadata.get("title") or "",
+                    publish_at=metadata.get("publish_at") or "",
+                )
+            except Exception as exc:
+                metadata["youtube_status"] = "error"
+                metadata["youtube_error"] = _redact_secrets(str(exc))[:300]
+            clip["upload_metadata"] = metadata
+        try:
+            _persist_upload_package(job)
+            _persist_history_safely(job)
+        except (OSError, ValueError, TypeError):
+            pass
+        self._json(200, _youtube_queue())
+
     def _save_upload_metadata(self, job: dict):
         if job.get("status") != "complete":
             self._json(409, {"error": "Upload details can be edited after the clips finish."})
@@ -1411,11 +2107,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("The cached source or this clip's output folder is unavailable.")
             source_info = probe_video(str(source_path))
             source_duration = float(source_info.get("duration") or 0)
-            if start < 0 or end <= start or end > source_duration or end - start < MIN_CLIP_SECONDS:
-                raise ValueError("The edited clip must be at least 1:00 and stay inside the source video. Longer clips are allowed.")
+            clip_floor = normalize_min_clip_seconds((job.get("options") or {}).get("min_clip_seconds", MIN_CLIP_SECONDS))
+            if start < 0 or end <= start or end > source_duration or end - start < clip_floor:
+                raise ValueError(f"The edited clip must be at least {clip_floor} seconds and stay inside the source video. Longer clips are allowed.")
             clip = shorts[index]
             original_clip = clip
             edited_index = index
+            hook_title = _edited_hook_title(body, clip)
             previous_path = Path(clip["clip_url"]).resolve()
             if not previous_path.is_relative_to(output_root):
                 raise ValueError("The existing clip is outside the configured output folder.")
@@ -1447,16 +2145,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 branding_settings=_branding_settings_from(options),
                 branding_selection=branding,
                 branding_mode=branding_mode,
-                hook_title=str((clip.get("upload_metadata") or {}).get("title") or clip.get("hook_title") or clip.get("title") or ""),
+                hook_title=hook_title,
             )
             for suffix in (".srt", ".ass"):
                 sidecar = new_path.with_suffix(suffix)
                 if sidecar.exists():
                     created.append(sidecar)
+            metadata = dict(clip.get("upload_metadata") or {})
+            metadata["title"] = hook_title
             updated = {**clip, "start_time": start, "end_time": end,
                        "duration": round(end - start, 2), "clip_url": str(new_path),
                        "video_info": probe_video(str(new_path)),
-                       "branding": public_branding_meta(branding)}
+                       "branding": public_branding_meta(branding),
+                       "title": hook_title, "hook_title": hook_title,
+                       "upload_metadata": metadata}
             if options.get("captions"):
                 srt = new_path.with_suffix(".srt")
                 ass = new_path.with_suffix(".ass")
@@ -1465,6 +2167,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if upload_enabled() and not _copy_clip_to_r2(job, updated, index + 1):
                 job["metadata_error"] = "The edited clip is saved locally, but its Cloudflare copy could not be updated. Check the dashboard log."
             shorts[index] = updated
+            _remember_job_ranges(job, [
+                {"start_time": clip.get("start_time"), "end_time": clip.get("end_time")},
+                {"start_time": start, "end_time": end, "title": hook_title},
+            ])
             _persist_upload_package(job)
             _persist_history_safely(job)
             self._json(200, {"job": _public_job(job)})
@@ -1545,6 +2251,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 job["metadata_error"] = "The alternative clip is saved locally, but its Cloudflare copy could not be uploaded. Check the dashboard log."
             result.setdefault("shorts", []).append(clip)
             appended_clip = clip
+            _remember_job_ranges(job, [clip])
             _persist_upload_package(job)
             _persist_history_safely(job)
             self._json(200, {"job": _public_job(job)})
@@ -1561,6 +2268,82 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     pass
             self._json(400, {"error": str(exc)[:500]})
 
+    def _ai_plan(self) -> None:
+        try:
+            body = self._read_json()
+            provider, machine = parse_provider_choice(body.get("provider") or "ollama", body.get("machine"))
+            mode = str(body.get("mode") or body.get("ai_mode") or "automatic")
+            model = str(body.get("model") or "")
+        except (ValueError, json.JSONDecodeError, TypeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        if provider == "xai":
+            try:
+                plan = _xai_work_plan(mode, model)
+            except ValueError as exc:
+                self._json(200, {"ok": False, "summary": str(exc)})
+                return
+            self._json(200, {"ok": True, **plan})
+            return
+        if provider != "ollama":
+            self._json(200, {
+                "ok": True,
+                "mode": "manual",
+                "summary": "This provider uses the model selected above. Local routing stays on this computer.",
+            })
+            return
+        status = _ollama_status(machine)
+        if not status["reachable"]:
+            self._json(200, {"ok": False, "summary": status["message"], "reachable": False})
+            return
+        try:
+            plan = route_models(status.get("model_inventory") or status.get("models") or [], mode, model)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        self._json(200, {"ok": True, "reachable": True, **plan})
+
+    def _test_ai_connection(self):
+        try:
+            body = self._read_json()
+            provider, machine = parse_provider_choice(body.get("provider"), body.get("machine"))
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        if provider == "ollama":
+            status = _ollama_status(machine)
+            self._json(200, {
+                "ok": bool(status["reachable"]),
+                "message": status["message"],
+                "status": status,
+            })
+            return
+        if provider == "xai":
+            problem = _key_problem(require_xai_key)
+            ready = not problem
+            models, error = _xai_catalog(force=True) if ready else ([], "")
+            configured_model = XAI_MODEL if XAI_MODEL in models else (models[0] if models else "")
+            if problem:
+                message = problem
+            elif error:
+                message = error
+            else:
+                message = f"Grok key is ready. {len(models)} models."
+            self._json(200, {
+                "ok": ready and bool(models) and not error,
+                "message": message,
+                "configured": ready and bool(models) and not error,
+                "models": models,
+                "configured_model": configured_model,
+            })
+            return
+        ready = _key_configured(require_gemini_key if provider == "gemini" else require_openai_key)
+        if provider == "gemini":
+            message = "Gemini key is ready." if ready else "Add GEMINI_API_KEY to the project .env file."
+        else:
+            message = "OpenAI key is ready." if ready else "Add OPENAI_API_KEY to the project .env file."
+        self._json(200, {"ok": ready, "message": message, "configured": ready})
+
     def _start_job(self):
         try:
             body = self._read_json()
@@ -1572,17 +2355,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
             quality = str(body.get("quality", "2160"))
             if quality not in {"480", "720", "1080", "1440", "2160"}:
                 raise ValueError("Choose 480p, 720p, 1080p, 1440p, or up to 4K source quality.")
-            provider = str(body.get("provider", LLM_PROVIDER or "ollama")).lower()
-            if provider not in PROVIDER_MODEL_CHOICES:
-                raise ValueError("Choose Ollama, Gemini, or OpenAI as the highlight AI.")
-            default_model = selected_text_model(OLLAMA_MODEL) if provider == "ollama" else (
-                "gemini-3.5-flash-lite" if provider == "gemini" else OPENAI_MODEL
+            provider, machine = parse_provider_choice(
+                body.get("provider", LLM_PROVIDER or "ollama"), body.get("machine"),
             )
-            model = str(body.get("model", default_model))
-            if provider == "ollama" and model not in _ollama_status()["models"]:
-                raise ValueError("Choose an installed Ollama text model.")
-            if provider != "ollama" and model not in PROVIDER_MODEL_CHOICES[provider]:
+            xai_names = []
+            xai_error = ""
+            if provider == "ollama":
+                spec = resolve_machine(machine)
+                default_model = selected_text_model(OLLAMA_MODEL) if spec["id"] == "runpod" else ""
+            elif provider == "xai":
+                spec = None
+                xai_names, xai_error = _xai_catalog(force=False)
+                default_model = XAI_MODEL if XAI_MODEL in xai_names else (xai_names[0] if xai_names else "")
+            else:
+                spec = None
+                default_model = "gemini-3.5-flash-lite" if provider == "gemini" else OPENAI_MODEL
+            model = str(body.get("model") or default_model).strip()
+            if provider == "xai" and (xai_error or model not in xai_names):
+                raise ValueError(xai_error or "Choose a Grok model from the list.")
+            if provider not in {"ollama", "xai"} and model not in PROVIDER_MODEL_CHOICES[provider]:
                 raise ValueError(f"Choose a supported model for {provider}.")
+            if provider == "ollama" and not model:
+                raise ValueError(f"Choose a text model installed on {spec['label']}.")
+            ai_mode = str(body.get("ai_mode") or "manual").strip().lower()
+            min_clip_seconds = normalize_min_clip_seconds(body.get("min_clip_seconds", MIN_CLIP_SECONDS))
             analysis_depth = str(body.get("analysis_depth", "deep")).lower()
             if analysis_depth not in {"fast", "balanced", "deep"}:
                 raise ValueError("Choose Fast, Balanced, or Deep analysis.")
@@ -1613,11 +2409,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                        "quality": quality, "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                        "provider": provider, "model": model, "framing": framing, "caption_position": caption_position,
                        "caption_highlight_color": caption_highlight_color, "analysis_depth": analysis_depth,
+                       "ai_mode": ai_mode, "min_clip_seconds": min_clip_seconds,
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
                        "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 23))),
                        "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT))),
                        **branding}
+            if spec is not None:
+                options["machine"] = spec["id"]
+                options["endpoint"] = spec["endpoint"]
             self._create_job(options)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._json(400, {"error": str(exc)})
@@ -1634,19 +2434,50 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             self._json(400, {"error": f"Output folder is unavailable: {options.get('output_dir', OUTPUT_ROOT)}. Change it in Settings. {exc}"})
             return
-        provider = options.get("provider", "ollama")
-        providers = _provider_status()
-        status = providers[provider]
+        provider, machine = parse_provider_choice(options.get("provider", "ollama"), options.get("machine"))
+        options["provider"] = provider
         if provider == "ollama":
+            spec = resolve_machine(machine)
+            options["machine"] = spec["id"]
+            options["endpoint"] = spec["endpoint"]
+            status = _ollama_status(spec["id"])
             if not status["reachable"]:
                 self._json(503, {"error": status["message"]})
                 return
-            if options["model"] not in status["models"]:
-                self._json(503, {"error": f"{options['model']} is not installed in the Clipper Ollama store. Start AI\\Scripts\\start-server.ps1 and choose an installed model."})
+            try:
+                plan = route_models(status.get("model_inventory") or status.get("models") or [], options.get("ai_mode") or "manual", options.get("model") or "")
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
                 return
-        elif not status["configured"]:
-            self._json(503, {"error": status["message"]})
+            options["model"] = plan["highlight_model"]
+            options["copy_model"] = plan["copy_model"]
+            options["vision_model"] = plan["vision_model"]
+            options["ai_mode"] = plan["mode"]
+            options["ai_plan"] = plan["summary"]
+            if options.get("model") not in status["models"]:
+                self._json(503, {"error": f"{options.get('model')} is not installed on {status['label']}."})
+                return
+        elif provider == "gemini" and not _key_configured(require_gemini_key):
+            self._json(503, {"error": "Add GEMINI_API_KEY to the project .env file."})
             return
+        elif provider == "openai" and not _key_configured(require_openai_key):
+            self._json(503, {"error": "Add OPENAI_API_KEY to the project .env file."})
+            return
+        elif provider == "xai":
+            problem = _key_problem(require_xai_key)
+            if problem:
+                self._json(503, {"error": problem})
+                return
+            try:
+                plan = _xai_work_plan(options.get("ai_mode") or "automatic", options.get("model") or "")
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            options["model"] = plan["highlight_model"]
+            options["copy_model"] = plan["copy_model"]
+            options["vision_model"] = plan.get("vision_model") or ""
+            options["ai_mode"] = plan["mode"]
+            options["ai_plan"] = plan["summary"]
         with LOCK:
             if ACTIVE_JOB:
                 self._json(409, {"error": "A job is already running. Wait for it to finish or stop it first."})
@@ -1664,6 +2495,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def main() -> int:
     global SERVER
+    recover_unfinished_job()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):

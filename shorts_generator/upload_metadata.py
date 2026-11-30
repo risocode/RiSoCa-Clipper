@@ -139,21 +139,40 @@ def build_upload_metadata(
     """Create compact, editable metadata suggestions from the selected passage."""
     passage = _clip_transcript(transcript_segments, clip)
     hook = str(clip.get("hook_sentence") or "").strip()
-    hook_title = " ".join(str(clip.get("hook_title") or "").split()).strip()
-    title = hook_title or str(clip.get("title") or "Untitled clip").strip()
-    hashtags = _hashtag_words(passage or hook, title)
-    if aspect_ratio == "9:16":
+    from .highlights import _format_hook_title
+
+    raw_hook = " ".join(str(clip.get("hook_title") or "").split())
+    hook_title = _format_hook_title(raw_hook) if raw_hook else ""
+    plain_title = " ".join(str(clip.get("title") or "Untitled clip").split())
+    title = hook_title or _format_hook_title(plain_title) or plain_title
+    stored_duration = clip.get("duration")
+    if stored_duration:
+        duration = float(stored_duration)
+    else:
+        duration = float(clip.get("end_time") or 0) - float(clip.get("start_time") or 0)
+    is_short = aspect_ratio == "9:16" and (duration <= 0 or duration <= 180)
+    hashtags = ["#Gaming"]
+    if is_short:
         hashtags.append("#Shorts")
-    hashtags = list(dict.fromkeys(hashtags))[:5]
-    if not hashtags:
-        hashtags = ["#Shorts"] if aspect_ratio == "9:16" else ["#Video"]
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9']{2,24}", title):
+        clean = re.sub(r"[^A-Za-z0-9]", "", word)
+        if clean.casefold() in _STOP_WORDS or len(clean) < 4:
+            continue
+        tag = "#" + (clean if clean.isupper() else clean[:1].upper() + clean[1:])
+        if tag.casefold() not in {item.casefold() for item in hashtags}:
+            hashtags.append(tag)
+        if len(hashtags) >= 8:
+            break
 
     description_source = hook or passage
     sentences = re.split(r"(?<=[.!?])\s+", description_source.strip())
-    description = " ".join(sentence for sentence in sentences[:2] if sentence)[:650].strip()
-    if not description:
-        description = title
-    description = f"{description}\n\nWhich part stood out to you?"
+    summary = " ".join(sentence for sentence in sentences[:2] if sentence)[:500].strip() or title
+    description = f"{title}\n\n{summary}\n\n{' '.join(hashtags)}"
+    plain_tags = []
+    for tag in hashtags:
+        word = tag.lstrip("#").strip()
+        if word and word.casefold() not in {item.casefold() for item in plain_tags}:
+            plain_tags.append(word[:30])
 
     hooks = _clean_thumbnail_hooks(
         clip.get("thumbnail_hooks"), title, hook, passage,
@@ -163,8 +182,20 @@ def build_upload_metadata(
         hooks = hooks[:3]
     return {
         "title": title[:100],
-        "description": description,
+        "description": description[:5000],
         "hashtags": hashtags,
+        "tags": plain_tags,
+        "category_id": "20",
+        "category_label": "Gaming",
+        "default_language": "en",
+        "privacy_status": "private",
+        "made_for_kids": False,
+        "youtube_format": "short" if is_short else "video",
+        "publish_at": "",
+        "publish_at_utc": "",
+        "youtube_status": "ready",
+        "youtube_video_id": "",
+        "youtube_error": "",
         "thumbnail_hooks": hooks,
         "selected_thumbnail_hook": 0,
     }

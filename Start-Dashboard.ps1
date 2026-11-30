@@ -33,18 +33,28 @@ if ($InstalledHash -ne $RequirementsHash) {
 }
 Set-Location -LiteralPath $ProjectRoot
 
-try {
-    $existing = Invoke-RestMethod -Uri "$DashboardUrl/api/status" -TimeoutSec 2
-    if ($existing.app -eq 'risoca-clipper-dashboard') {
-        Write-Host "RiSoCa AI Clipper is already running at $DashboardUrl"
-        Start-Process $DashboardUrl
-        exit 0
+function Get-ClipperStatus {
+    param([int]$TimeoutSec = 8)
+    try {
+        return Invoke-RestMethod -Uri "$DashboardUrl/api/status" -TimeoutSec $TimeoutSec
+    } catch {
+        return $null
     }
-    throw "Another app is already using $DashboardUrl. Close it yourself, then run this launcher again."
-} catch {
-    if ($_.Exception.Message -like '*Another app is already using*') { throw }
 }
 
+$existing = Get-ClipperStatus
+if (-not $existing) {
+    $listener = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
+    if ($listener) { $existing = Get-ClipperStatus -TimeoutSec 15 }
+}
+if ($existing.app -eq 'risoca-clipper-dashboard') {
+    Write-Host "RiSoCa AI Clipper is already running at $DashboardUrl"
+    Start-Process $DashboardUrl
+    exit 0
+}
+if ($existing) {
+    throw "Another app is already using $DashboardUrl. Close it yourself, then run this launcher again."
+}
 $listener = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
     throw "Port 8765 is already occupied by another program. The launcher did not stop or change it."
@@ -53,6 +63,7 @@ if ($listener) {
 New-Item -ItemType Directory -Path $AiLogs -Force | Out-Null
 $stdout = Join-Path $AiLogs 'dashboard-startup.log'
 $stderr = Join-Path $AiLogs 'dashboard-errors.log'
+$env:CLIPPER_LOCAL_STANDALONE = '1'
 Start-Process -FilePath $Python -ArgumentList '-m','shorts_generator.dashboard' `
     -WorkingDirectory $ProjectRoot -WindowStyle Hidden `
     -RedirectStandardOutput $stdout -RedirectStandardError $stderr | Out-Null

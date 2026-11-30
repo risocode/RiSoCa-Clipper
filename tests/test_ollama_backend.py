@@ -69,7 +69,7 @@ class OllamaBackendTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["format"], "json")
         self.assertTrue(kwargs["json"]["stream"])
         self.assertTrue(kwargs["stream"])
-        self.assertEqual(kwargs["json"]["options"]["num_predict"], 384)
+        self.assertEqual(kwargs["json"]["options"]["num_predict"], 2048)
 
     @patch("shorts_generator.local.llm.requests.post")
     def test_empty_thinking_response_is_retried_for_visible_json(self, post):
@@ -85,8 +85,61 @@ class OllamaBackendTests(unittest.TestCase):
         self.assertEqual(post.call_count, 2)
         retry_payload = post.call_args_list[1].kwargs["json"]
         self.assertIn("non-empty JSON answer", retry_payload["messages"][0]["content"])
-        self.assertEqual(retry_payload["options"]["num_predict"], 768)
+        self.assertEqual(retry_payload["options"]["num_predict"], 4096)
         self.assertFalse(retry_payload["think"])
+
+    @patch("shorts_generator.local.llm.requests.post")
+    def test_json_left_in_thinking_is_used_when_the_answer_channel_is_blank(self, post):
+        response = Mock()
+        response.iter_lines.return_value = [json.dumps({
+            "message": {"content": "", "thinking": "The requested object is {\"ok\": true}."},
+            "done": True,
+        })]
+        post.return_value = response
+        self.assertEqual(llm.call_ollama_llm("return json"), "{\"ok\": true}")
+        self.assertEqual(post.call_count, 1)
+
+    @patch("shorts_generator.local.llm.requests.post")
+    def test_repeat_abort_keeps_a_finished_json_object(self, post):
+        response = Mock()
+        response.iter_lines.return_value = [
+            json.dumps({"message": {"content": "{\"ok\": true}"}, "done": False}),
+            json.dumps({"error": "prediction aborted, token repeat limit reached"}),
+        ]
+        post.return_value = response
+        self.assertEqual(llm.call_ollama_llm("return json"), "{\"ok\": true}")
+        self.assertEqual(post.call_count, 1)
+
+    @patch("shorts_generator.local.llm.requests.post")
+    def test_unfinished_repeat_abort_retries_with_a_stronger_penalty(self, post):
+        aborted = Mock()
+        aborted.iter_lines.return_value = [
+            json.dumps({"message": {"content": "{\"ok\":"}, "done": False}),
+            json.dumps({"error": "prediction aborted, token repeat limit reached"}),
+        ]
+        answer = Mock()
+        answer.iter_lines.return_value = [json.dumps({"message": {"content": "{\"ok\":true}"}, "done": True})]
+        post.side_effect = [aborted, answer]
+
+        self.assertEqual(llm.call_ollama_llm("return json"), "{\"ok\":true}")
+        self.assertEqual(post.call_count, 2)
+        retry_payload = post.call_args_list[1].kwargs["json"]
+        self.assertIn("repeated itself", retry_payload["messages"][0]["content"])
+        self.assertEqual(retry_payload["options"]["repeat_penalty"], 1.35)
+        self.assertEqual(retry_payload["options"]["num_predict"], 1536)
+
+    @patch("shorts_generator.local.llm.requests.post")
+    def test_thinking_text_is_reported_while_the_model_works(self, post):
+        response = Mock()
+        response.iter_lines.return_value = [
+            json.dumps({"message": {"thinking": "The chase starts here. "}, "done": False}),
+            json.dumps({"message": {"content": "{\"ok\":true}"}, "done": True}),
+        ]
+        post.return_value = response
+        seen = []
+        llm.call_ollama_llm("return json", activity_callback=lambda phase, text: seen.append((phase, text)))
+        self.assertIn(("thinking", "The chase starts here."), seen)
+        self.assertIn(("answer", "{\"ok\":true}"), seen)
 
     @patch("shorts_generator.local.llm.requests.post")
     def test_two_empty_ollama_answers_return_a_clear_error(self, post):

@@ -15,6 +15,7 @@ from .ai_resources import PROJECT_ROOT
 VERSION_RE = re.compile(r"(?:^|[-_])v(\d+)\.(?:png|webp|jpg|jpeg)$", re.IGNORECASE)
 TOP_LOGO_KIND = "top_logo"
 BOTTOM_FOLLOW_KIND = "bottom_follow"
+SECOND_LOGO_FILENAME = "gta6-logo.png"
 KIND_FOLDERS = {
     TOP_LOGO_KIND: "top-logo",
     BOTTOM_FOLLOW_KIND: "bottom-follow",
@@ -29,6 +30,11 @@ DEFAULT_BRANDING_SETTINGS: Dict[str, Any] = {
     "branding_top_logo_width": 46,
     "branding_top_logo_opacity": 79,
     "branding_top_logo_margin": 4,
+    "branding_title_margin": 18,
+    "branding_second_logo": False,
+    "branding_second_logo_width": 28,
+    "branding_second_logo_opacity": 100,
+    "branding_second_logo_margin": 4,
     "branding_bottom_follow_width": 67,
     "branding_bottom_follow_margin": 8,
     "branding_bottom_follow_duration": 0,
@@ -99,10 +105,26 @@ def branding_combinations() -> List[Dict[str, Any]]:
     return combos
 
 
+def second_logo_asset() -> Optional[Dict[str, Any]]:
+    """The optional GTA logo. It stays out of the random RiSoCa logo list."""
+    directory = (branding_root() / KIND_FOLDERS[TOP_LOGO_KIND]).resolve()
+    path = (directory / SECOND_LOGO_FILENAME).resolve()
+    if path.parent != directory or not path.is_file() or path.stat().st_size < 32:
+        return None
+    return {
+        "kind": TOP_LOGO_KIND,
+        "filename": SECOND_LOGO_FILENAME,
+        "path": str(path),
+        "url": f"/api/branding/assets/{TOP_LOGO_KIND}/{SECOND_LOGO_FILENAME}",
+    }
+
+
 def find_branding_asset(kind: str, filename: str) -> Optional[Dict[str, Any]]:
     wanted = Path(str(filename or "")).name
     if not wanted or wanted != Path(wanted).name:
         return None
+    if kind == TOP_LOGO_KIND and wanted == SECOND_LOGO_FILENAME:
+        return second_logo_asset()
     for asset in _list_kind_assets(kind):
         if asset["filename"] == wanted:
             return asset
@@ -151,6 +173,7 @@ def normalize_branding_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[st
     settings["branding_top_logo"] = bool(settings.get("branding_top_logo", True))
     settings["branding_bottom_follow"] = bool(settings.get("branding_bottom_follow", True))
     settings["branding_random"] = bool(settings.get("branding_random", True))
+    settings["branding_second_logo"] = bool(settings.get("branding_second_logo", False))
     settings["branding_top_logo_version"] = str(
         settings.get("branding_top_logo_version") or "random"
     ).strip() or "random"
@@ -167,6 +190,10 @@ def normalize_branding_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[st
     clamp("branding_top_logo_width", 18, 90)
     clamp("branding_top_logo_opacity", 20, 100)
     clamp("branding_top_logo_margin", 1, 18)
+    clamp("branding_title_margin", 8, 42)
+    clamp("branding_second_logo_width", 16, 70)
+    clamp("branding_second_logo_opacity", 20, 100)
+    clamp("branding_second_logo_margin", 1, 18)
     clamp("branding_bottom_follow_width", 30, 95)
     clamp("branding_bottom_follow_margin", 2, 28)
     return settings
@@ -183,6 +210,12 @@ def public_branding_meta(selection: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "top_logo_width": selection.get("top_logo_width"),
         "top_logo_opacity": selection.get("top_logo_opacity"),
         "top_logo_margin": selection.get("top_logo_margin"),
+        "title_margin": selection.get("title_margin"),
+        "second_logo": selection.get("second_logo"),
+        "second_logo_enabled": bool(selection.get("second_logo_enabled", False)),
+        "second_logo_width": selection.get("second_logo_width"),
+        "second_logo_opacity": selection.get("second_logo_opacity"),
+        "second_logo_margin": selection.get("second_logo_margin"),
         "bottom_follow_width": selection.get("bottom_follow_width"),
         "bottom_follow_margin": selection.get("bottom_follow_margin"),
         "bottom_follow_duration": selection.get("bottom_follow_duration"),
@@ -213,6 +246,7 @@ def select_clip_branding(
     force_random = bool(cfg["branding_random"]) or mode_name == "reroll"
 
     top_enabled = bool(cfg["branding_top_logo"])
+    second_enabled = bool(cfg["branding_second_logo"])
     bottom_enabled = bool(cfg["branding_bottom_follow"])
     randomized = bool(cfg["branding_random"]) or mode_name == "reroll"
 
@@ -235,6 +269,8 @@ def select_clip_branding(
         if top_asset is None and not force_random:
             top_asset = _pick_asset(TOP_LOGO_KIND, "random", force_random=True, rng=picker)
 
+    second_asset = second_logo_asset() if second_enabled else None
+
     if bottom_enabled and bottom_asset is None:
         bottom_asset = _pick_asset(
             BOTTOM_FOLLOW_KIND, cfg["branding_bottom_follow_version"],
@@ -255,6 +291,13 @@ def select_clip_branding(
         "top_logo_width": cfg["branding_top_logo_width"],
         "top_logo_opacity": cfg["branding_top_logo_opacity"],
         "top_logo_margin": cfg["branding_top_logo_margin"],
+        "title_margin": cfg["branding_title_margin"],
+        "second_logo_enabled": bool(second_enabled and second_asset),
+        "second_logo": second_asset["filename"] if second_asset else None,
+        "second_logo_path": second_asset["path"] if second_asset else None,
+        "second_logo_width": cfg["branding_second_logo_width"],
+        "second_logo_opacity": cfg["branding_second_logo_opacity"],
+        "second_logo_margin": cfg["branding_second_logo_margin"],
         "bottom_follow_width": cfg["branding_bottom_follow_width"],
         "bottom_follow_margin": cfg["branding_bottom_follow_margin"],
         "bottom_follow_duration": cfg["branding_bottom_follow_duration"],
