@@ -1046,6 +1046,51 @@ def _set_caption_repair(job: dict, *, running: bool, progress: float, message: s
         job["updated_at"] = time.time()
 
 
+def _clip_filename(path: Path) -> Path:
+    """The clip's own filename, with no spoken-caption or edit suffix after the title."""
+    source = Path(path)
+    stem = source.stem
+    cut = len(stem)
+    for marker in ("_spoken_", "_edit_"):
+        index = stem.find(marker)
+        if 0 < index < cut:
+            cut = index
+    return source.with_name(f"{stem[:cut]}.mp4")
+
+
+def _publish_rendered_clip(rendered: Path, final: Path) -> Path:
+    """Move a finished render onto the clip's own filename."""
+    rendered = Path(rendered)
+    final = Path(final)
+    if rendered.resolve() == final.resolve():
+        return final
+    for suffix in (".mp4", ".srt", ".ass"):
+        source = rendered.with_suffix(suffix)
+        if not source.is_file():
+            continue
+        target = final.with_suffix(suffix)
+        if source.resolve() != target.resolve():
+            source.replace(target)
+    return final
+
+
+def _remove_replaced_clip_files(previous: Path, current: Path) -> None:
+    """Delete the clip this render replaced, including its caption files."""
+    try:
+        previous = Path(previous).resolve()
+        current = Path(current).resolve()
+    except OSError:
+        return
+    if previous == current or previous.parent != current.parent or not previous.is_file():
+        return
+    for path in (previous, previous.with_suffix(".srt"), previous.with_suffix(".ass")):
+        try:
+            if path.is_file() and path.resolve() != current:
+                path.unlink()
+        except OSError:
+            pass
+
+
 def _finished_spoken_file(clip: dict, folder: Path) -> Optional[Path]:
     """A chapter video that already has a caption file beside it."""
     video = Path(str(clip.get("clip_url") or ""))
@@ -1164,34 +1209,47 @@ def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, p
                         job["metadata_error"] = "The captioned clip is saved locally, but its Cloudflare copy could not be updated."
                     shorts[index - 1] = adopted
                     _persist_history_safely(job)
+                    _remove_replaced_clip_files(previous_path, reusable)
                 updated += 1
                 continue
         hook_title = " ".join(str(clip.get("hook_title") or clip.get("title") or "").split())
         if not hook_title:
             raise ValueError("A chapter short is missing its title.")
-        new_path = folder / f"{previous_path.stem}_spoken_{uuid.uuid4().hex[:6]}.mp4"
+        final_path = _clip_filename(previous_path)
+        work_path = folder / f".{final_path.stem}.{uuid.uuid4().hex[:6]}.part.mp4"
         branding = select_clip_branding(
             _branding_settings_from(render_options),
             previous=clip.get("branding"),
             mode="retain",
         )
-        crop_fn(
-            str(source_path), start, end, render_options.get("aspect_ratio", "9:16"), str(new_path),
-            transcript_segments=segments, captions=True,
-            framing=render_options.get("framing", "full_blur"),
-            caption_position=render_options.get("caption_position", "bottom"),
-            caption_highlight_color=render_options.get("caption_highlight_color", "yellow"),
-            caption_font_size=render_options.get("caption_font_size", 50),
-            caption_font_family=render_options.get("caption_font_family", "DejaVu Sans"),
-            caption_font_style=render_options.get("caption_font_style", "bold"),
-            caption_outline=render_options.get("caption_outline", 1),
-            caption_shadow=render_options.get("caption_shadow", 2),
-            caption_margin=render_options.get("caption_margin", 23),
-            branding_settings=_branding_settings_from(render_options),
-            branding_selection=branding,
-            branding_mode="retain",
-            hook_title=hook_title,
-        )
+        try:
+            crop_fn(
+                str(source_path), start, end, render_options.get("aspect_ratio", "9:16"), str(work_path),
+                transcript_segments=segments, captions=True,
+                framing=render_options.get("framing", "full_blur"),
+                caption_position=render_options.get("caption_position", "bottom"),
+                caption_highlight_color=render_options.get("caption_highlight_color", "yellow"),
+                caption_font_size=render_options.get("caption_font_size", 50),
+                caption_font_family=render_options.get("caption_font_family", "DejaVu Sans"),
+                caption_font_style=render_options.get("caption_font_style", "bold"),
+                caption_outline=render_options.get("caption_outline", 1),
+                caption_shadow=render_options.get("caption_shadow", 2),
+                caption_margin=render_options.get("caption_margin", 23),
+                branding_settings=_branding_settings_from(render_options),
+                branding_selection=branding,
+                branding_mode="retain",
+                hook_title=hook_title,
+            )
+            if not work_path.with_suffix(".srt").is_file():
+                raise RuntimeError("The spoken transcript did not produce captions for a chapter.")
+            new_path = _publish_rendered_clip(work_path, final_path)
+        except Exception:
+            for suffix in (".mp4", ".srt", ".ass"):
+                try:
+                    work_path.with_suffix(suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         metadata = dict(clip.get("upload_metadata") or {})
         description = str(clip.get("description") or "")
         refreshed = {
@@ -1219,6 +1277,7 @@ def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, p
         shorts[index - 1] = refreshed
         updated += 1
         _persist_history_safely(job)
+        _remove_replaced_clip_files(previous_path, new_path)
     report(100, "Spoken captions added")
     return {"added": True, "message": "Spoken captions added", "count": updated}
 
@@ -1533,7 +1592,7 @@ def _clip_title_highlight(title: str, phrase: str = "") -> str:
 
 
 def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_title: str, branding_mode: str = "retain", title_highlight: str = "") -> None:
-    """Draw one clip again with the given title. The previous file stays in the folder."""
+    """Draw one clip again with the given title and replace the previous file."""
     if job.get("status") != "complete":
         raise ValueError("Clip timing can be adjusted after rendering finishes.")
     shorts = (job.get("result") or {}).get("shorts", [])
@@ -1561,8 +1620,9 @@ def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_t
     created = []
     original_clip = clip
     try:
-        new_path = folder / f"{previous_path.stem}_edit_{uuid.uuid4().hex[:6]}.mp4"
-        created.append(new_path)
+        final_path = _clip_filename(previous_path)
+        work_path = folder / f".{final_path.stem}.{uuid.uuid4().hex[:6]}.part.mp4"
+        created.append(work_path)
         mode = branding_mode if branding_mode in {"retain", "reroll", "new"} else "retain"
         options = _options_with_current_render_settings(job.get("options"))
         branding = select_clip_branding(
@@ -1574,7 +1634,7 @@ def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_t
         branding = dict(branding)
         branding["title_highlight"] = join_title_highlights(phrase, branding.get("title_highlight"))
         crop_clip_local(
-            str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(new_path),
+            str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(work_path),
             transcript_segments=(job["result"].get("transcript") or {}).get("segments", []),
             captions=bool(options.get("captions", True)),
             framing=options.get("framing", "full_blur"),
@@ -1593,9 +1653,11 @@ def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_t
             hook_title=title,
         )
         for suffix in (".srt", ".ass"):
-            sidecar = new_path.with_suffix(suffix)
+            sidecar = work_path.with_suffix(suffix)
             if sidecar.exists():
                 created.append(sidecar)
+        new_path = _publish_rendered_clip(work_path, final_path)
+        created.clear()
         metadata = dict(clip.get("upload_metadata") or {})
         metadata["title"] = title
         updated = {**clip, "start_time": start, "end_time": end,
@@ -1619,6 +1681,7 @@ def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_t
         ])
         _persist_upload_package(job)
         _persist_history_safely(job)
+        _remove_replaced_clip_files(previous_path, new_path)
     except Exception:
         try:
             shorts[index] = original_clip

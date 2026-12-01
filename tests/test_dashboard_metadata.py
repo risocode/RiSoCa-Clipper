@@ -9,6 +9,36 @@ from shorts_generator.dashboard import DashboardHandler, OUTPUT_ROOT, _event
 
 
 class DashboardMetadataTests(unittest.TestCase):
+    def test_clip_filename_keeps_the_title_only(self):
+        self.assertEqual(
+            dashboard._clip_filename(Path(r"D:\Clips\44 - Quickly Turn Off the Radio_spoken_f68aed_edit_48bbc7.mp4")).name,
+            "44 - Quickly Turn Off the Radio.mp4",
+        )
+        self.assertEqual(
+            dashboard._clip_filename(Path(r"D:\Clips\02 - Near Spin Leads To Epic Flip_edit_d9927a.mp4")).name,
+            "02 - Near Spin Leads To Epic Flip.mp4",
+        )
+        self.assertEqual(dashboard._clip_filename(Path(r"D:\Clips\01 - Insane Last Lap Tire Snag.mp4")).name, "01 - Insane Last Lap Tire Snag.mp4")
+
+    def test_a_new_render_replaces_the_previous_clip_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            previous = root / "01 - Clip.mp4"
+            previous.write_bytes(b"old")
+            previous.with_suffix(".srt").write_text("old", encoding="utf-8")
+            previous.with_suffix(".ass").write_text("old", encoding="utf-8")
+            current = root / "01 - Clip_edit_abc123.mp4"
+            current.write_bytes(b"new")
+            current.with_suffix(".srt").write_text("new", encoding="utf-8")
+            dashboard._remove_replaced_clip_files(previous, current)
+            self.assertFalse(previous.exists())
+            self.assertFalse(previous.with_suffix(".srt").exists())
+            self.assertFalse(previous.with_suffix(".ass").exists())
+            self.assertEqual(current.read_bytes(), b"new")
+            self.assertEqual(current.with_suffix(".srt").read_text(encoding="utf-8"), "new")
+            dashboard._remove_replaced_clip_files(current, current)
+            self.assertTrue(current.exists())
+
     def test_download_file_uses_the_clip_title(self):
         self.assertEqual(
             dashboard._clip_download_name("The Cheap Option / Cost Him Twice", ".mp4"),
