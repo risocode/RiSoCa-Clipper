@@ -34,19 +34,22 @@ from .clipped_ranges import remember_clipped_ranges
 from .uploaded_clips import match_upload, remember_upload, seed_uploaded_clips
 from .model_router import route_grok_models, route_models
 from .pipeline import _safe_folder_part, generate_shorts
-from .highlights import MIN_CLIP_SECONDS, _format_hook_title, ensure_minimum_clip_duration, normalize_min_clip_seconds, validate_clip_count
+from .highlights import (
+    MIN_CLIP_SECONDS, _format_hook_title, ask_title_model, classify_title_highlights,
+    ensure_minimum_clip_duration, join_title_highlights, normalize_min_clip_seconds, validate_clip_count,
+)
 from .branding import (
-    DEFAULT_BRANDING_SETTINGS, branding_combinations, discover_branding_assets,
-    normalize_branding_settings, public_branding_meta,
-    resolve_asset_file, select_clip_branding,
+    DEFAULT_BRANDING_SETTINGS, branding_combinations, branding_title_fonts,
+    discover_branding_assets, normalize_branding_settings, public_branding_meta,
+    resolve_asset_file, resolve_branding_font, select_clip_branding,
 )
 from .local.clipper import (
     CAPTION_FONT_CHOICES, CAPTION_FONT_STYLES, available_caption_fonts,
-    crop_clip_local, find_caption_font_file, measure_loudness, probe_video,
+    available_title_fonts, crop_clip_local, find_caption_font_file, measure_loudness, probe_video,
 )
 from .upload_metadata import build_upload_metadata
 from .youtube_schedule import (
-    align_lineup_to_now, assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state,
+    align_lineup_to_now, assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state, upload_lineup,
     repair_stale_publish_times,
     exchange_authorization_code, parse_youtube_copy, upload_scheduled_video, youtube_copy_prompt,
 )
@@ -114,9 +117,14 @@ def _absolute_output_path(value) -> Path:
         ) from exc
 
 
+def _title_font_choices() -> list:
+    urls = {item["family"]: item["url"] for item in branding_title_fonts()}
+    return [{"family": family, "url": urls.get(family, "")} for family in available_title_fonts()]
+
+
 def _require_title_font(branding: dict) -> None:
     family = str(branding.get("branding_title_font_family") or "")
-    if family not in CAPTION_FONT_CHOICES or not find_caption_font_file(family):
+    if family not in available_title_fonts() or not find_caption_font_file(family):
         raise ValueError(f"The title font '{family}' is not installed. Choose a font shown under On-video title.")
     if branding.get("branding_title_font_style") not in CAPTION_FONT_STYLES:
         raise ValueError("Choose Regular, Bold, Italic, or Bold Italic for the on-video title.")
@@ -125,6 +133,13 @@ def _require_title_font(branding: dict) -> None:
 def _caption_preset(value) -> str:
     preset = str(value or "").strip().lower()
     return preset if preset in CAPTION_PRESET_IDS else ""
+
+
+def _fallback_title_font() -> str:
+    available = available_title_fonts()
+    if "Pricedown" in available:
+        return "Pricedown"
+    return _fallback_caption_font()
 
 
 def _fallback_caption_font() -> str:
@@ -163,8 +178,9 @@ def _load_render_settings() -> dict:
     settings["caption_preset"] = _caption_preset(settings.get("caption_preset"))
     if settings.get("caption_font_family") not in available_caption_fonts():
         settings["caption_font_family"] = _fallback_caption_font()
-    if settings.get("branding_title_font_family") not in available_caption_fonts():
-        settings["branding_title_font_family"] = _fallback_caption_font()
+    title_font = str(settings.get("branding_title_font_family") or "")
+    if title_font not in available_title_fonts():
+        settings["branding_title_font_family"] = _fallback_title_font()
     settings["captions"] = bool(settings.get("captions", True))
     branding = normalize_branding_settings(settings)
     settings.update(branding)
@@ -777,12 +793,9 @@ def _known_output_root(folder: Path, preferred=None) -> Optional[Path]:
 
 def _save_render_settings(settings: dict) -> None:
     AI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = RENDER_SETTINGS_PATH.with_suffix(".json.tmp")
-    try:
-        temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(RENDER_SETTINGS_PATH)
-    finally:
-        temporary.unlink(missing_ok=True)
+    temporary = RENDER_SETTINGS_PATH.with_name(RENDER_SETTINGS_PATH.name + ".tmp")
+    temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(RENDER_SETTINGS_PATH)
 
 
 def _persist_upload_package(job: dict) -> Path:
@@ -1033,6 +1046,25 @@ def _set_caption_repair(job: dict, *, running: bool, progress: float, message: s
         job["updated_at"] = time.time()
 
 
+def _finished_spoken_file(clip: dict, folder: Path) -> Optional[Path]:
+    """A chapter video that already has a caption file beside it."""
+    video = Path(str(clip.get("clip_url") or ""))
+    captions = Path(str(clip.get("captions_path") or ""))
+    if captions.is_file() and captions.stat().st_size > 0 and video.is_file() and video.is_relative_to(folder):
+        return video
+    if not video.name:
+        return None
+    prefix = f"{video.stem.split('_spoken_')[0]}_spoken_"
+    candidates = []
+    for path in folder.glob("*_spoken_*.mp4"):
+        sidecar = path.with_suffix(".srt")
+        if path.stem.startswith(prefix) and path.is_file() and path.stat().st_size > 0 and sidecar.is_file() and sidecar.stat().st_size > 0:
+            candidates.append(path)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
 def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, progress=None) -> dict:
     """Transcribe the cached source once and redraw each chapter short with those words.
 
@@ -1057,29 +1089,37 @@ def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, p
     if not source_path.is_file() or not folder.is_relative_to(output_root) or not folder.is_dir():
         raise ValueError("The cached source or this clip's output folder is unavailable.")
     report = progress or (lambda _percent, _message: None)
-    report(0, "Transcribing the spoken words")
-    if transcribe is None:
-        from .local.transcriber import transcribe_local
-
-        def _transcribe_progress(percent, message):
-            report((percent or 0) * 0.4, message or "Transcribing the spoken words")
-
-        transcript = transcribe_local(
-            str(source_path), cache_dir=str(source_path.parent),
-            progress_callback=_transcribe_progress,
-        )
+    saved_segments = list(((result.get("transcript") or {}).get("segments") or []))
+    if saved_segments:
+        segments = saved_segments
+        duration = float((result.get("transcript") or {}).get("duration") or 0)
     else:
-        transcript = transcribe(str(source_path), cache_dir=str(source_path.parent))
-    segments = list((transcript or {}).get("segments") or [])
-    duration = float((transcript or {}).get("duration") or 0)
-    result["transcript"] = {"segments": segments, "duration": duration}
+        report(0, "Transcribing the spoken words")
+        if transcribe is None:
+            from .local.transcriber import transcribe_local
+
+            def _transcribe_progress(percent, message):
+                report((percent or 0) * 0.4, message or "Transcribing the spoken words")
+
+            transcript = transcribe_local(
+                str(source_path), cache_dir=str(source_path.parent),
+                progress_callback=_transcribe_progress,
+            )
+        else:
+            transcript = transcribe(str(source_path), cache_dir=str(source_path.parent))
+        segments = list((transcript or {}).get("segments") or [])
+        duration = float((transcript or {}).get("duration") or 0)
+        result["transcript"] = {"segments": segments, "duration": duration}
     if not segments:
         return {"added": False, "message": CAPTION_MISSING_NOTE, "count": 0}
     source_duration = float(probe_video(str(source_path)).get("duration") or 0)
     render_options = _options_with_current_render_settings(options)
     crop_fn = crop or crop_clip_local
     updated = 0
+    total = len(shorts)
     for index, clip in enumerate(shorts, start=1):
+        if _clip_is_on_youtube(clip):
+            continue
         start = float(clip.get("start_time") or 0)
         end = float(clip.get("end_time") or 0)
         if end <= start or (source_duration and end > source_duration + 0.05):
@@ -1087,7 +1127,45 @@ def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, p
         previous_path = Path(clip.get("clip_url") or "").resolve()
         if not previous_path.is_file() or not previous_path.is_relative_to(folder):
             raise ValueError("A chapter short is no longer in its output folder.")
-        report(40 + ((index - 1) / max(1, len(shorts))) * 60, f"Chapter {index} of {len(shorts)}")
+        report(index / total * 100, f"Chapter {index} of {total}")
+        existing = _finished_spoken_file(clip, folder)
+        if existing is not None:
+            reusable = existing
+            if not (clip.get("captions_path") and Path(str(clip.get("captions_path"))).is_file()):
+                try:
+                    probed = probe_video(str(existing))
+                except Exception:
+                    probed = {}
+                if float(probed.get("duration") or 0) <= 0.5:
+                    reusable = None
+                    leftover = existing.with_name(existing.name + ".incomplete")
+                    try:
+                        existing.replace(leftover)
+                    except OSError:
+                        pass
+            if reusable is not None:
+                if reusable != previous_path:
+                    metadata = dict(clip.get("upload_metadata") or {})
+                    description = str(clip.get("description") or "")
+                    hook_title = " ".join(str(clip.get("hook_title") or clip.get("title") or "").split())
+                    adopted = {
+                        **clip,
+                        "clip_url": str(reusable),
+                        "video_info": probe_video(str(reusable)),
+                        "loudness_lufs": measure_loudness(str(reusable)),
+                        "title": hook_title,
+                        "hook_title": hook_title,
+                        "description": "YouTube chapter" if description == CAPTION_MISSING_NOTE else description,
+                        "upload_metadata": metadata,
+                        "captions_path": str(reusable.with_suffix(".srt")),
+                        "styled_captions_path": str(reusable.with_suffix(".ass")) if reusable.with_suffix(".ass").is_file() else None,
+                    }
+                    if upload_enabled() and not _copy_clip_to_r2(job, adopted, index):
+                        job["metadata_error"] = "The captioned clip is saved locally, but its Cloudflare copy could not be updated."
+                    shorts[index - 1] = adopted
+                    _persist_history_safely(job)
+                updated += 1
+                continue
         hook_title = " ".join(str(clip.get("hook_title") or clip.get("title") or "").split())
         if not hook_title:
             raise ValueError("A chapter short is missing its title.")
@@ -1140,6 +1218,7 @@ def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, p
             job["metadata_error"] = "The captioned clip is saved locally, but its Cloudflare copy could not be updated."
         shorts[index - 1] = refreshed
         updated += 1
+        _persist_history_safely(job)
     report(100, "Spoken captions added")
     return {"added": True, "message": "Spoken captions added", "count": updated}
 
@@ -1153,7 +1232,7 @@ def _chapter_caption_worker(job: dict) -> None:
             job["message"] = outcome["message"]
         _set_caption_repair(job, running=False, progress=100 if outcome["added"] else 0, message=outcome["message"])
         _persist_history_safely(job)
-    except (ValueError, OSError, RuntimeError) as exc:
+    except Exception as exc:
         _set_caption_repair(job, running=False, progress=0, message="Spoken captions were not added", error=str(exc))
 
 
@@ -1374,6 +1453,25 @@ def _run_job(job: dict) -> None:
             _persist_history_safely(job)
 
 
+def _edit_clip_floor(job: dict, clip: dict) -> float:
+    """Shortest length Update clip will keep.
+
+    A YouTube chapter, and any clip that is already under the form minimum,
+    can stay under one minute. A highlight edit still uses the form minimum.
+    """
+    options = job.get("options") or {}
+    form_floor = float(normalize_min_clip_seconds(options.get("min_clip_seconds", MIN_CLIP_SECONDS)))
+    if options.get("clip_source") == "youtube_chapters":
+        return 3.0
+    try:
+        current = float(clip.get("end_time") or 0) - float(clip.get("start_time") or 0)
+    except (TypeError, ValueError):
+        current = 0.0
+    if 0 < current < form_floor:
+        return 3.0
+    return form_floor
+
+
 def _edited_hook_title(body: dict, clip: dict) -> str:
     """Use the title from this edit when the page sent one."""
     if "title" in body and body.get("title") is not None:
@@ -1383,6 +1481,238 @@ def _edited_hook_title(body: dict, clip: dict) -> str:
         return title
     saved = (clip.get("upload_metadata") or {}).get("title") or clip.get("hook_title") or clip.get("title") or ""
     return " ".join(str(saved).split()).strip()
+
+
+TITLE_REFRESH = {"running": False, "progress": 0, "message": "", "error": "", "done": 0, "total": 0}
+
+
+def _title_refresh_state() -> dict:
+    with LOCK:
+        return dict(TITLE_REFRESH)
+
+
+def _set_title_refresh(*, running: bool, progress: float, message: str, error: str = "", done: int = 0, total: int = 0) -> None:
+    with LOCK:
+        TITLE_REFRESH.update({
+            "running": running,
+            "progress": max(0, min(100, round(progress, 1))),
+            "message": _redact_secrets(message)[:240],
+            "error": _redact_secrets(error)[:300],
+            "done": done,
+            "total": total,
+        })
+
+
+def _clip_is_on_youtube(clip: dict) -> bool:
+    """A clip already sent, or currently being sent, stays out of later edits."""
+    metadata = clip.get("upload_metadata") or {}
+    if str(metadata.get("youtube_video_id") or "").strip():
+        return True
+    return metadata.get("youtube_status") in {"scheduled", "uploading"}
+
+
+def _clip_needs_title_refresh(clip: dict) -> bool:
+    """A finished clip that is not already on YouTube can get the new title."""
+    if _clip_is_on_youtube(clip):
+        return False
+    metadata = clip.get("upload_metadata") or {}
+    title = " ".join(str(metadata.get("title") or clip.get("hook_title") or clip.get("title") or "").split())
+    return bool(title) and len(title) <= 100
+
+
+def _saved_clip_title(clip: dict) -> str:
+    metadata = clip.get("upload_metadata") or {}
+    return " ".join(str(metadata.get("title") or clip.get("hook_title") or clip.get("title") or "").split())
+
+
+def _clip_title_highlight(title: str, phrase: str = "") -> str:
+    chosen = " ".join(str(phrase or "").split())
+    if chosen:
+        return chosen
+    return classify_title_highlights([title], ask_title_model)[0]
+
+
+def rerender_one_clip(job: dict, index: int, *, start: float, end: float, hook_title: str, branding_mode: str = "retain", title_highlight: str = "") -> None:
+    """Draw one clip again with the given title. The previous file stays in the folder."""
+    if job.get("status") != "complete":
+        raise ValueError("Clip timing can be adjusted after rendering finishes.")
+    shorts = (job.get("result") or {}).get("shorts", [])
+    if not 0 <= index < len(shorts):
+        raise ValueError("That clip is no longer available.")
+    clip = shorts[index]
+    if _clip_is_on_youtube(clip):
+        raise ValueError("This clip is already on YouTube and stays as it was sent.")
+    source_path = Path(job["result"].get("source_path") or "").resolve()
+    folder = Path(job.get("output_folder") or "").resolve()
+    output_root = _output_root_for_job(job)
+    if not source_path.is_file() or not folder.is_relative_to(output_root) or not folder.is_dir():
+        raise ValueError("The cached source or this clip's output folder is unavailable.")
+    source_duration = float(probe_video(str(source_path)).get("duration") or 0)
+    clip_floor = _edit_clip_floor(job, clip)
+    if start < 0 or end <= start or end > source_duration or end - start < clip_floor:
+        shown = int(clip_floor) if clip_floor == int(clip_floor) else clip_floor
+        raise ValueError(f"The edited clip must be at least {shown} seconds and stay inside the source video. Longer clips are allowed.")
+    title = " ".join(str(hook_title or "").split())
+    if not title or len(title) > 100:
+        raise ValueError("The clip title must be 1-100 characters.")
+    previous_path = Path(clip["clip_url"]).resolve()
+    if not previous_path.is_relative_to(output_root):
+        raise ValueError("The existing clip is outside the configured output folder.")
+    created = []
+    original_clip = clip
+    try:
+        new_path = folder / f"{previous_path.stem}_edit_{uuid.uuid4().hex[:6]}.mp4"
+        created.append(new_path)
+        mode = branding_mode if branding_mode in {"retain", "reroll", "new"} else "retain"
+        options = _options_with_current_render_settings(job.get("options"))
+        branding = select_clip_branding(
+            _branding_settings_from(options),
+            previous=clip.get("branding"),
+            mode=mode,
+        )
+        phrase = _clip_title_highlight(title, title_highlight)
+        branding = dict(branding)
+        branding["title_highlight"] = join_title_highlights(phrase, branding.get("title_highlight"))
+        crop_clip_local(
+            str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(new_path),
+            transcript_segments=(job["result"].get("transcript") or {}).get("segments", []),
+            captions=bool(options.get("captions", True)),
+            framing=options.get("framing", "full_blur"),
+            caption_position=options.get("caption_position", "bottom"),
+            caption_highlight_color=options.get("caption_highlight_color", "yellow"),
+            caption_font_size=options.get("caption_font_size", 50),
+            caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
+            caption_font_style=options.get("caption_font_style", "bold"),
+            caption_outline=options.get("caption_outline", 1),
+            caption_shadow=options.get("caption_shadow", 2),
+            caption_margin=options.get("caption_margin", 23),
+            vision_fn=_job_vision_function(options),
+            branding_settings=_branding_settings_from(options),
+            branding_selection=branding,
+            branding_mode=mode,
+            hook_title=title,
+        )
+        for suffix in (".srt", ".ass"):
+            sidecar = new_path.with_suffix(suffix)
+            if sidecar.exists():
+                created.append(sidecar)
+        metadata = dict(clip.get("upload_metadata") or {})
+        metadata["title"] = title
+        updated = {**clip, "start_time": start, "end_time": end,
+                   "duration": round(end - start, 2), "clip_url": str(new_path),
+                   "video_info": probe_video(str(new_path)),
+                   "loudness_lufs": measure_loudness(str(new_path)),
+                   "branding": public_branding_meta(branding),
+                   "title": title, "hook_title": title, "title_highlight": phrase,
+                   "upload_metadata": metadata}
+        if options.get("captions"):
+            srt = new_path.with_suffix(".srt")
+            ass = new_path.with_suffix(".ass")
+            updated["captions_path"] = str(srt) if srt.is_file() else None
+            updated["styled_captions_path"] = str(ass) if ass.is_file() else None
+        if upload_enabled() and not _copy_clip_to_r2(job, updated, index + 1):
+            job["metadata_error"] = "The edited clip is saved locally, but its Cloudflare copy could not be updated. Check the dashboard log."
+        shorts[index] = updated
+        _remember_job_ranges(job, [
+            {"start_time": clip.get("start_time"), "end_time": clip.get("end_time")},
+            {"start_time": start, "end_time": end, "title": title},
+        ])
+        _persist_upload_package(job)
+        _persist_history_safely(job)
+    except Exception:
+        try:
+            shorts[index] = original_clip
+        except (IndexError, TypeError):
+            pass
+        for path in created:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _title_refresh_targets(overrides: Optional[list] = None) -> list[tuple]:
+    """Clips on the open screen, using each title field. Uploaded clips stay as they are."""
+    if overrides:
+        targets = []
+        seen = set()
+        for item in overrides:
+            if not isinstance(item, dict):
+                continue
+            job_id = str(item.get("job_id") or "")
+            try:
+                index = int(item.get("index", -1))
+            except (TypeError, ValueError):
+                continue
+            if (job_id, index) in seen:
+                continue
+            seen.add((job_id, index))
+            job = _complete_job_by_id(job_id)
+            shorts = (job.get("result") or {}).get("shorts", []) if job else []
+            if job is None or not 0 <= index < len(shorts):
+                continue
+            clip = shorts[index]
+            if not _clip_needs_title_refresh(clip):
+                continue
+            title = " ".join(str(item.get("title") or "").split()) or _saved_clip_title(clip)
+            if not title or len(title) > 100:
+                continue
+            try:
+                start = float(item["start"]) if item.get("start") is not None else float(clip.get("start_time") or 0)
+                end = float(item["end"]) if item.get("end") is not None else float(clip.get("end_time") or 0)
+            except (TypeError, ValueError, KeyError):
+                start = float(clip.get("start_time") or 0)
+                end = float(clip.get("end_time") or 0)
+            mode = str(item.get("branding_mode") or "retain").strip().lower()
+            if mode not in {"retain", "reroll", "new"}:
+                mode = "retain"
+            targets.append((job, index, title, start, end, mode))
+        return targets
+    targets = []
+    for job, clip, index in _youtube_lineup_rows():
+        if not _clip_needs_title_refresh(clip):
+            continue
+        targets.append((
+            job, index, _saved_clip_title(clip),
+            float(clip.get("start_time") or 0), float(clip.get("end_time") or 0), "retain",
+        ))
+    return targets
+
+
+def _title_refresh_worker(targets: list[tuple]) -> None:
+    failed = 0
+    total = len(targets)
+    error = ""
+    try:
+        saved = _load_render_settings()
+        with LOCK:
+            RENDER_SETTINGS.clear()
+            RENDER_SETTINGS.update(saved)
+        _set_title_refresh(running=True, progress=0, message="Choosing yellow words", done=0, total=total)
+        phrases = classify_title_highlights([title for _job, _index, title, _start, _end, _mode in targets], ask_title_model)
+        for position, ((job, index, title, start, end, mode), phrase) in enumerate(zip(targets, phrases), 1):
+            _set_title_refresh(
+                running=True, progress=(position - 1) / total * 100,
+                message=f"Clip {position} of {total}", done=position - 1, total=total,
+            )
+            try:
+                rerender_one_clip(
+                    job, index,
+                    start=start,
+                    end=end,
+                    hook_title=title,
+                    branding_mode=mode,
+                    title_highlight=phrase,
+                )
+            except Exception as exc:
+                failed += 1
+                error = str(exc)
+        updated = total - failed
+        message = "Clips updated" if not failed else f"Updated {updated} clips. {failed} could not be rendered."
+        _set_title_refresh(running=False, progress=100, message=message, error=error, done=updated, total=total)
+    except Exception as exc:
+        _set_title_refresh(running=False, progress=0, message="Clips were not updated", error=str(exc), total=total)
 
 
 def _youtube_tags_from_title(title: str, youtube_format: str) -> list[str]:
@@ -1414,66 +1744,144 @@ def _latest_complete_job() -> Optional[dict]:
     return max(finished, key=lambda item: item.get("finished_at") or item.get("started_at") or 0)
 
 
+def _complete_job_by_id(job_id: str) -> Optional[dict]:
+    job_id = str(job_id or "").strip()
+    if not job_id:
+        return None
+    with LOCK:
+        job = JOBS.get(job_id)
+    if job is None:
+        job = _restore_history_job(job_id)
+    if job and job.get("status") == "complete" and (job.get("result") or {}).get("shorts"):
+        return job
+    return None
+
+
+def _jobs_for_upload_lineup() -> list[dict]:
+    ids = []
+    for item in _read_history_index():
+        job_id = str(item.get("id") or "")
+        if job_id and job_id not in ids:
+            ids.append(job_id)
+    with LOCK:
+        for job_id in list(JOBS):
+            if job_id not in ids:
+                ids.append(job_id)
+    jobs = []
+    for job_id in ids:
+        job = _complete_job_by_id(job_id)
+        if job and job not in jobs:
+            jobs.append(job)
+    return jobs
+
+
+def _youtube_lineup_rows() -> list[tuple[dict, dict, int]]:
+    """Waiting clips from the last YouTube job, then the newest finished job."""
+    jobs = _jobs_for_upload_lineup()
+    by_id = {str(job.get("id") or ""): job for job in jobs}
+    rows = []
+    for job_id, index in upload_lineup(jobs):
+        job = by_id.get(job_id)
+        shorts = (job.get("result") or {}).get("shorts", []) if job else []
+        if job is None or index < 0 or index >= len(shorts):
+            continue
+        rows.append((job, shorts[index], index))
+    return rows
+
+
+def _uploaded_youtube_clips() -> list[dict]:
+    """Every clip already sent to YouTube, with only enough information to play the file."""
+    clips = []
+    for job in _jobs_for_upload_lineup():
+        _apply_upload_ledger(job)
+        for index, clip in enumerate((job.get("result") or {}).get("shorts") or []):
+            if not isinstance(clip, dict) or not _clip_is_on_youtube(clip):
+                continue
+            path = clip.get("clip_url")
+            if not path or not os.path.isfile(path):
+                continue
+            info = clip.get("video_info") or {}
+            clips.append({
+                "job_id": job.get("id") or "",
+                "index": index,
+                "duration": round(float(info.get("duration") or ((clip.get("end_time") or 0) - (clip.get("start_time") or 0))), 2),
+                "url": f"/api/jobs/{job['id']}/clips/{index}/video?v={int(os.path.getmtime(path))}",
+            })
+    return clips
+
+
 def _youtube_queue() -> dict:
     status = connection_status()
     status["redirect_uri"] = f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback"
-    job = _latest_complete_job()
-    if job:
-        _apply_upload_ledger(job)
-    if job:
-        shorts = (job.get("result") or {}).get("shorts", [])
-        pending = [clip.setdefault("upload_metadata", {}) for clip in shorts if not (clip.get("upload_metadata") or {}).get("publish_at")]
-        if pending:
-            assign_hourly_schedule(pending)
-        metadata_rows = [clip.setdefault("upload_metadata", {}) for clip in shorts]
-        repaired, _youtube_updates = align_lineup_to_now(metadata_rows)
-        for metadata in metadata_rows:
-            if metadata.get("youtube_video_id") and "insufficient authentication scopes" in str(metadata.get("youtube_error") or "").lower():
-                metadata["youtube_error"] = ""
-                repaired = True
-        shortened = False
-        for clip in shorts:
-            metadata = clip.setdefault("upload_metadata", {})
-            current = str(metadata.get("title") or clip.get("hook_title") or clip.get("title") or "")
-            short = _format_hook_title(current)
-            if short and short != current:
-                metadata["title"] = short
-                clip["title"] = short
-                clip["hook_title"] = short
-                shortened = True
-        if pending or shortened or repaired:
+    rows = _youtube_lineup_rows()
+    seen = []
+    for job, _clip, _index in rows:
+        if job not in seen:
+            _apply_upload_ledger(job)
+            seen.append(job)
+    pending = [
+        clip.setdefault("upload_metadata", {})
+        for _job, clip, _index in rows
+        if not (clip.get("upload_metadata") or {}).get("publish_at")
+    ]
+    if pending:
+        assign_hourly_schedule(pending)
+    metadata_rows = [_clip.setdefault("upload_metadata", {}) for _job, _clip, _index in rows]
+    repaired, _youtube_updates = align_lineup_to_now(metadata_rows)
+    for metadata in metadata_rows:
+        if metadata.get("youtube_video_id") and "insufficient authentication scopes" in str(metadata.get("youtube_error") or "").lower():
+            metadata["youtube_error"] = ""
+            repaired = True
+    shortened = False
+    for _job, clip, _index in rows:
+        metadata = clip.setdefault("upload_metadata", {})
+        current = str(metadata.get("title") or clip.get("hook_title") or clip.get("title") or "")
+        short = _format_hook_title(current)
+        if short and short != current:
+            metadata["title"] = short
+            clip["title"] = short
+            clip["hook_title"] = short
+            shortened = True
+    if pending or shortened or repaired:
+        for job in seen:
             try:
                 _persist_upload_package(job)
                 _persist_history_safely(job)
             except (OSError, ValueError):
                 pass
+    latest = rows[-1][0] if rows else _latest_complete_job()
     clips = []
-    if job:
-        for record in _clip_records(job):
-            upload = record.get("upload") or {}
-            clips.append({
-                "index": record["source_index"],
-                "title": upload.get("title") or record.get("title") or "Clip",
-                "description": upload.get("description") or "",
-                "hashtags": upload.get("hashtags") or [],
-                "tags": upload.get("tags") or _youtube_tags_from_title(upload.get("title") or record.get("title") or "", upload.get("youtube_format") or "short"),
-                "category_label": upload.get("category_label") or "Gaming",
-                "category_id": upload.get("category_id") or "20",
-                "privacy_status": "private",
-                "made_for_kids": False,
-                "youtube_format": upload.get("youtube_format") or "short",
-                "publish_at": upload.get("publish_at") or "",
-                "publish_at_utc": upload.get("publish_at_utc") or "",
-                "youtube_status": upload.get("youtube_status") or "ready",
-                "youtube_video_id": upload.get("youtube_video_id") or "",
-                "youtube_error": upload.get("youtube_error") or "",
-                "accepted": bool(upload.get("accepted", True)),
-                "duration": record.get("duration"),
-                "url": record.get("url") or "",
-                "width": record.get("width"),
-                "height": record.get("height"),
-            })
-    return {"job_id": job.get("id") if job else "", "source_url": (job or {}).get("options", {}).get("url", ""), "clips": clips, **status}
+    for job, clip, source_index in rows:
+        path = clip.get("clip_url")
+        if not path or not os.path.isfile(path):
+            continue
+        info = clip.get("video_info") or {}
+        upload = clip.get("upload_metadata") or {}
+        clips.append({
+            "job_id": job.get("id") or "",
+            "source_title": Path(str(job.get("output_folder") or "")).name,
+            "index": source_index,
+            "title": upload.get("title") or clip.get("title") or "Clip",
+            "description": upload.get("description") or "",
+            "hashtags": upload.get("hashtags") or [],
+            "tags": upload.get("tags") or _youtube_tags_from_title(upload.get("title") or clip.get("title") or "", upload.get("youtube_format") or "short"),
+            "category_label": upload.get("category_label") or "Gaming",
+            "category_id": upload.get("category_id") or "20",
+            "privacy_status": "private",
+            "made_for_kids": False,
+            "youtube_format": upload.get("youtube_format") or "short",
+            "publish_at": upload.get("publish_at") or "",
+            "publish_at_utc": upload.get("publish_at_utc") or "",
+            "youtube_status": upload.get("youtube_status") or "ready",
+            "youtube_video_id": upload.get("youtube_video_id") or "",
+            "youtube_error": upload.get("youtube_error") or "",
+            "accepted": bool(upload.get("accepted", True)),
+            "duration": round(float(info.get("duration") or ((clip.get("end_time") or 0) - (clip.get("start_time") or 0))), 2),
+            "url": f"/api/jobs/{job['id']}/clips/{source_index}/video?v={int(os.path.getmtime(path))}",
+            "width": info.get("width"),
+            "height": info.get("height"),
+        })
+    return {"job_id": latest.get("id") if latest else "", "source_url": (latest or {}).get("options", {}).get("url", ""), "clips": clips, **status}
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -1571,6 +1979,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             page = Path(__file__).with_name("web").joinpath("dashboard.html")
             self._send(200, page.read_bytes(), "text/html; charset=utf-8")
             return
+        if route == "/api/youtube/uploads":
+            self._json(200, {"clips": _uploaded_youtube_clips()})
+            return
         if route == "/api/youtube":
             self._json(200, _youtube_queue())
             return
@@ -1591,7 +2002,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 active = JOBS.get(ACTIVE_JOB) if ACTIVE_JOB else None
                 latest = max(jobs, key=lambda item: item["started_at"]) if jobs else None
                 response = {"app": "risoca-clipper-dashboard", "active_job": _public_job(active) if active else None,
-                            "latest_job": _public_job(latest) if latest else None}
+                            "latest_job": _public_job(latest) if latest else None,
+                            "title_refresh": dict(TITLE_REFRESH)}
             response["providers"] = _provider_status()
             response["ollama"] = response["providers"]["ollama"]
             youtube = connection_status()
@@ -1607,9 +2019,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "output_available": output_available,
                 "output_message": "Ready" if output_available else f"Output folder is unavailable: {OUTPUT_ROOT}. Choose an available folder and save Settings.",
                 "available_fonts": available_caption_fonts(),
+                "title_fonts": _title_font_choices(),
                 "branding_assets": assets,
                 "branding_combinations": branding_combinations(),
             })
+            return
+        branding_font = re.fullmatch(r"/api/branding/fonts/([^/]+)", route)
+        if branding_font:
+            path = resolve_branding_font(unquote(branding_font.group(1)))
+            if path is None:
+                self._json(404, {"error": "Title font not found."})
+                return
+            content_type = {".otf": "font/otf", ".ttf": "font/ttf", ".ttc": "font/collection"}.get(path.suffix.casefold(), "application/octet-stream")
+            self._send(200, path.read_bytes(), content_type)
             return
         branding_asset = re.fullmatch(r"/api/branding/assets/(top_logo|bottom_follow)/([^/]+)", route)
         if branding_asset:
@@ -1808,6 +2230,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if route == "/api/youtube/schedule":
             self._schedule_youtube()
             return
+        if route == "/api/youtube/refresh-titles":
+            self._start_title_refresh()
+            return
         if route == "/api/jobs":
             self._start_job()
             return
@@ -1974,6 +2399,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(200, {
                 "ok": True, "settings": dict(RENDER_SETTINGS), "output_dir": str(OUTPUT_ROOT),
                 "output_available": True, "available_fonts": available_caption_fonts(),
+                "title_fonts": _title_font_choices(),
                 "branding_assets": assets, "branding_combinations": branding_combinations(),
             })
             return
@@ -2037,20 +2463,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return "\n".join(parts)[:2500]
 
     def _improve_youtube_copy(self) -> None:
-        job = _latest_complete_job()
-        if not job:
+        if not _latest_complete_job():
             self._json(404, {"error": "Finish a clip job before improving YouTube details."})
             return
         try:
             body = self._read_json()
+            job_id = str(body.get("job_id") or "").strip()
+            job = _complete_job_by_id(job_id) if job_id else _latest_complete_job()
+            if not job:
+                raise ValueError("That clip is no longer in a finished job.")
             index = int(body.get("index", -1))
             shorts = (job.get("result") or {}).get("shorts", [])
             if index < 0 or index >= len(shorts):
                 raise ValueError("That clip is no longer in this job.")
             clip = shorts[index]
             metadata = dict(clip.get("upload_metadata") or {})
-            if metadata.get("youtube_video_id"):
-                raise ValueError("This clip is already scheduled on YouTube.")
+            if _clip_is_on_youtube(clip):
+                raise ValueError("This clip is already on YouTube and stays as it was sent.")
             current_title = " ".join(str(body.get("title") or metadata.get("title") or clip.get("title") or "").split())
             current_description = str(body.get("description") or metadata.get("description") or "").strip()
         except (ValueError, TypeError) as exc:
@@ -2119,14 +2548,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json(256 * 1024)
             updates = body.get("clips")
-            shorts = (job.get("result") or {}).get("shorts", [])
             if not isinstance(updates, list) or not updates:
                 raise ValueError("Choose at least one clip to schedule.")
             now = datetime.now().astimezone()
             scheduled = []
+            touched = []
             for update in updates:
                 if not isinstance(update, dict):
                     raise ValueError("Clip details are missing.")
+                job_id = str(update.get("job_id") or "").strip()
+                job = _complete_job_by_id(job_id) if job_id else _latest_complete_job()
+                if job is None:
+                    raise ValueError("One of the clips is no longer in a finished job.")
+                if job not in touched:
+                    touched.append(job)
+                shorts = (job.get("result") or {}).get("shorts", [])
                 index = int(update.get("index", -1))
                 if index < 0 or index >= len(shorts):
                     raise ValueError("One of the clips is no longer in this job.")
@@ -2138,7 +2574,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     end=clip.get("end_time"),
                     file_path=clip.get("clip_url") or "",
                 )
-                if metadata.get("youtube_video_id") or known:
+                if _clip_is_on_youtube(clip) or known:
                     if known and not metadata.get("youtube_video_id"):
                         metadata["youtube_video_id"] = known.get("youtube_video_id") or ""
                         if known.get("publish_at") and not metadata.get("publish_at"):
@@ -2205,20 +2641,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 clip["upload_metadata"] = metadata
                 clip["title"] = title
                 clip["hook_title"] = title
-                scheduled.append((clip, metadata))
+                scheduled.append((job, clip, metadata))
         except (ValueError, TypeError) as exc:
             self._json(400, {"error": str(exc)[:300]})
             return
+        def persist_touched() -> None:
+            for item in touched:
+                try:
+                    _persist_upload_package(item)
+                    _persist_history_safely(item)
+                except (OSError, ValueError, TypeError):
+                    pass
         if not scheduled:
-            try:
-                _persist_upload_package(job)
-                _persist_history_safely(job)
-            except (OSError, ValueError, TypeError):
-                pass
+            persist_touched()
             self._json(200, _youtube_queue())
             return
-        source = (job.get("options") or {}).get("url") or ""
-        for clip, metadata in scheduled:
+        for job, clip, metadata in scheduled:
+            source = (job.get("options") or {}).get("url") or ""
             try:
                 video_id = upload_scheduled_video(Path(clip["clip_url"]), metadata)
                 metadata["youtube_video_id"] = video_id
@@ -2237,11 +2676,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 metadata["youtube_status"] = "error"
                 metadata["youtube_error"] = _redact_secrets(str(exc))[:300]
             clip["upload_metadata"] = metadata
-        try:
-            _persist_upload_package(job)
-            _persist_history_safely(job)
-        except (OSError, ValueError, TypeError):
-            pass
+        persist_touched()
         self._json(200, _youtube_queue())
 
     def _save_upload_metadata(self, job: dict):
@@ -2258,11 +2693,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for index, update in enumerate(updates):
                 if not isinstance(update, dict) or int(update.get("index", -1)) != index:
                     raise ValueError("Clip details are missing or out of order.")
+                previous = shorts[index].get("upload_metadata") or {}
+                if _clip_is_on_youtube(shorts[index]):
+                    cleaned.append(dict(previous))
+                    continue
                 title = str(update.get("title") or "").strip()
                 description = str(update.get("description") or "").strip()
                 hashtags = update.get("hashtags")
-                hooks = update.get("thumbnail_hooks")
-                selected = int(update.get("selected_thumbnail_hook", 0))
                 if not title or len(title) > 100:
                     raise ValueError(f"Clip {index + 1} title must be 1-100 characters.")
                 if len(description) > 5000:
@@ -2273,13 +2710,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 hashtags = ["#" + tag.lstrip("#") for tag in hashtags if isinstance(tag, str)]
                 if any(not tag_pattern.fullmatch(tag) for tag in hashtags):
                     raise ValueError(f"Clip {index + 1} has an invalid hashtag.")
-                if not isinstance(hooks, list) or len(hooks) != 3:
-                    raise ValueError(f"Clip {index + 1} needs exactly three thumbnail hook options.")
-                hooks = [" ".join(str(hook or "").split()).strip() for hook in hooks]
-                if any(not hook or len(hook) > 60 for hook in hooks):
-                    raise ValueError(f"Each thumbnail hook for clip {index + 1} must be 1-60 characters.")
-                if not 0 <= selected < 3:
-                    raise ValueError(f"Choose one of the three thumbnail hooks for clip {index + 1}.")
+                if "thumbnail_hooks" in update:
+                    hooks = update.get("thumbnail_hooks")
+                    selected = int(update.get("selected_thumbnail_hook", 0))
+                    if not isinstance(hooks, list) or len(hooks) != 3:
+                        raise ValueError(f"Clip {index + 1} needs exactly three thumbnail hook options.")
+                    hooks = [" ".join(str(hook or "").split()).strip() for hook in hooks]
+                    if any(not hook or len(hook) > 60 for hook in hooks):
+                        raise ValueError(f"Each thumbnail hook for clip {index + 1} must be 1-60 characters.")
+                    if not 0 <= selected < 3:
+                        raise ValueError(f"Choose one of the three thumbnail hooks for clip {index + 1}.")
+                else:
+                    hooks = list(previous.get("thumbnail_hooks") or [])
+                    selected = int(previous.get("selected_thumbnail_hook") or 0)
                 cleaned.append({
                     "title": title,
                     "description": description,
@@ -2312,6 +2755,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if (job.get("caption_repair") or {}).get("running"):
                 self._json(409, {"error": "Spoken captions are already being added."})
                 return
+            if TITLE_REFRESH["running"]:
+                self._json(409, {"error": "Wait for the title update to finish before adding spoken captions."})
+                return
             job["caption_repair"] = {
                 "running": True, "progress": 0, "message": "Reading the spoken words", "error": "",
             }
@@ -2319,105 +2765,49 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._json(202, {"job": _public_job(job)})
 
     def _edit_clip_timing(self, job: dict):
-        created = []
-        original_clip = None
-        edited_index = None
+        if TITLE_REFRESH["running"]:
+            self._json(409, {"error": "Wait for the title update to finish before updating one clip."})
+            return
         try:
-            if job.get("status") != "complete":
-                raise ValueError("Clip timing can be adjusted after rendering finishes.")
             body = self._read_json()
             index = int(body.get("index", -1))
             shorts = (job.get("result") or {}).get("shorts", [])
             if not 0 <= index < len(shorts):
                 raise ValueError("That clip is no longer available.")
             start, end = float(body.get("start")), float(body.get("end"))
-            source_path = Path(job["result"].get("source_path") or "").resolve()
-            folder = Path(job.get("output_folder") or "").resolve()
-            output_root = _output_root_for_job(job)
-            if not source_path.is_file() or not folder.is_relative_to(output_root) or not folder.is_dir():
-                raise ValueError("The cached source or this clip's output folder is unavailable.")
-            source_info = probe_video(str(source_path))
-            source_duration = float(source_info.get("duration") or 0)
-            clip_floor = normalize_min_clip_seconds((job.get("options") or {}).get("min_clip_seconds", MIN_CLIP_SECONDS))
-            if start < 0 or end <= start or end > source_duration or end - start < clip_floor:
-                raise ValueError(f"The edited clip must be at least {clip_floor} seconds and stay inside the source video. Longer clips are allowed.")
-            clip = shorts[index]
-            original_clip = clip
-            edited_index = index
-            hook_title = _edited_hook_title(body, clip)
-            previous_path = Path(clip["clip_url"]).resolve()
-            if not previous_path.is_relative_to(output_root):
-                raise ValueError("The existing clip is outside the configured output folder.")
-            new_path = folder / f"{previous_path.stem}_edit_{uuid.uuid4().hex[:6]}.mp4"
-            created.append(new_path)
-            options = _options_with_current_render_settings(job.get("options"))
-            transcript_segments = (job["result"].get("transcript") or {}).get("segments", [])
+            hook_title = _edited_hook_title(body, shorts[index])
             branding_mode = str(body.get("branding_mode", "retain")).strip().lower()
-            if branding_mode not in {"retain", "reroll", "new"}:
-                branding_mode = "retain"
-            branding = select_clip_branding(
-                _branding_settings_from(options),
-                previous=clip.get("branding"),
-                mode=branding_mode,
-            )
-            crop_clip_local(
-                str(source_path), start, end, options.get("aspect_ratio", "9:16"), str(new_path),
-                transcript_segments=transcript_segments, captions=bool(options.get("captions", True)),
-                framing=options.get("framing", "full_blur"),
-                caption_position=options.get("caption_position", "bottom"),
-                caption_highlight_color=options.get("caption_highlight_color", "yellow"),
-                caption_font_size=options.get("caption_font_size", 50),
-                caption_font_family=options.get("caption_font_family", "DejaVu Sans"),
-                caption_font_style=options.get("caption_font_style", "bold"),
-                caption_outline=options.get("caption_outline", 1),
-                caption_shadow=options.get("caption_shadow", 2),
-                caption_margin=options.get("caption_margin", 23),
-                vision_fn=_job_vision_function(options),
-                branding_settings=_branding_settings_from(options),
-                branding_selection=branding,
-                branding_mode=branding_mode,
-                hook_title=hook_title,
-            )
-            for suffix in (".srt", ".ass"):
-                sidecar = new_path.with_suffix(suffix)
-                if sidecar.exists():
-                    created.append(sidecar)
-            metadata = dict(clip.get("upload_metadata") or {})
-            metadata["title"] = hook_title
-            updated = {**clip, "start_time": start, "end_time": end,
-                       "duration": round(end - start, 2), "clip_url": str(new_path),
-                       "video_info": probe_video(str(new_path)),
-                       "loudness_lufs": measure_loudness(str(new_path)),
-                       "branding": public_branding_meta(branding),
-                       "title": hook_title, "hook_title": hook_title,
-                       "upload_metadata": metadata}
-            if options.get("captions"):
-                srt = new_path.with_suffix(".srt")
-                ass = new_path.with_suffix(".ass")
-                updated["captions_path"] = str(srt) if srt.is_file() else None
-                updated["styled_captions_path"] = str(ass) if ass.is_file() else None
-            if upload_enabled() and not _copy_clip_to_r2(job, updated, index + 1):
-                job["metadata_error"] = "The edited clip is saved locally, but its Cloudflare copy could not be updated. Check the dashboard log."
-            shorts[index] = updated
-            _remember_job_ranges(job, [
-                {"start_time": clip.get("start_time"), "end_time": clip.get("end_time")},
-                {"start_time": start, "end_time": end, "title": hook_title},
-            ])
-            _persist_upload_package(job)
-            _persist_history_safely(job)
+            rerender_one_clip(job, index, start=start, end=end, hook_title=hook_title, branding_mode=branding_mode)
             self._json(200, {"job": _public_job(job)})
         except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
-            if original_clip is not None and edited_index is not None:
-                try:
-                    (job.get("result") or {}).get("shorts", [])[edited_index] = original_clip
-                except (IndexError, TypeError):
-                    pass
-            for path in created:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             self._json(400, {"error": str(exc)[:500]})
+
+    def _start_title_refresh(self) -> None:
+        with LOCK:
+            if TITLE_REFRESH["running"]:
+                self._json(409, {"error": "Titles are already being updated."})
+                return
+            if ACTIVE_JOB:
+                self._json(409, {"error": "Wait for the running job to finish before updating titles."})
+                return
+            if any((item.get("caption_repair") or {}).get("running") for item in JOBS.values()):
+                self._json(409, {"error": "Wait for spoken captions to finish before updating titles."})
+                return
+            TITLE_REFRESH["running"] = True
+            TITLE_REFRESH["message"] = "Preparing titles"
+        try:
+            body = self._read_json()
+        except Exception:
+            body = {}
+        overrides = body.get("clips") if isinstance(body, dict) else None
+        targets = _title_refresh_targets(overrides if isinstance(overrides, list) else None)
+        if not targets:
+            _set_title_refresh(running=False, progress=0, message="", total=0)
+            self._json(400, {"error": "Every remaining clip is already on YouTube."})
+            return
+        _set_title_refresh(running=True, progress=0, message=f"Title 1 of {len(targets)}", done=0, total=len(targets))
+        threading.Thread(target=_title_refresh_worker, args=(targets,), name="clipper-title-refresh", daemon=True).start()
+        self._json(202, {"title_refresh": _title_refresh_state()})
 
     def _render_candidate(self, job: dict):
         created = []
@@ -2675,6 +3065,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if any((item.get("caption_repair") or {}).get("running") for item in JOBS.values()):
                 self._json(409, {"error": "Wait for spoken captions to finish before starting another job."})
                 return
+            if TITLE_REFRESH["running"]:
+                self._json(409, {"error": "Wait for the title update to finish before starting another job."})
+                return
             job["cancel_event"] = threading.Event()
             job["message"] = message
             job["updated_at"] = time.time()
@@ -2745,6 +3138,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if any((item.get("caption_repair") or {}).get("running") for item in JOBS.values()):
                 self._json(409, {"error": "Wait for spoken captions to finish before starting another job."})
+                return
+            if TITLE_REFRESH["running"]:
+                self._json(409, {"error": "Wait for the title update to finish before starting another job."})
                 return
             job_id = uuid.uuid4().hex
             job = {"id": job_id, "options": options, "status": "queued", "stage": "queued",

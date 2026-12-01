@@ -482,6 +482,110 @@ def _format_hook_title(value: str) -> str:
     return _title_case(" ".join(chosen[:7]))[:100]
 
 
+_TITLE_HIGHLIGHT_STOPWORDS = {
+    "a", "an", "and", "for", "from", "i", "if", "in", "it", "just", "of", "on",
+    "or", "that", "the", "this", "to", "with", "you", "your",
+}
+
+
+def _title_highlight_tokens(title: str) -> List[str]:
+    text = _format_hook_title(title) or " ".join(str(title or "").split())
+    return [token.upper() for token in re.findall(r"[A-Za-z0-9]+", text)]
+
+
+def accept_highlight_phrase(title: str, phrase: str) -> str:
+    """Keep a 1-3 word phrase only when those words already sit together in the title."""
+    tokens = _title_highlight_tokens(title)
+    wanted = [token.upper() for token in re.findall(r"[A-Za-z0-9]+", str(phrase or ""))]
+    if not tokens or not wanted or len(wanted) > 3:
+        return ""
+    for index in range(len(tokens) - len(wanted) + 1):
+        if tokens[index:index + len(wanted)] == wanted:
+            return " ".join(wanted)
+    return ""
+
+
+def fallback_title_highlight(title: str) -> str:
+    """Pick a short phrase from the title when the model does not return one."""
+    tokens = _title_highlight_tokens(title)
+    if not tokens:
+        return ""
+    for index, token in enumerate(tokens):
+        if any(character.isdigit() for character in token):
+            if index and tokens[index - 1].casefold() not in _TITLE_HIGHLIGHT_STOPWORDS:
+                return f"{tokens[index - 1]} {token}"
+            return token
+    content = [token for token in tokens if token.casefold() not in _TITLE_HIGHLIGHT_STOPWORDS]
+    chosen = content or tokens
+    return " ".join(chosen[-2:])
+
+
+def join_title_highlights(*values: str) -> str:
+    parts = []
+    seen = set()
+    for value in values:
+        for part in str(value or "").split(","):
+            phrase = " ".join(part.split())
+            key = phrase.casefold()
+            if phrase and key not in seen:
+                seen.add(key)
+                parts.append(phrase)
+    return ", ".join(parts)[:80]
+
+
+def _title_highlight_prompt(titles: Sequence[str]) -> str:
+    rows = [{"index": index, "title": title} for index, title in enumerate(titles)]
+    return (
+        "Choose the yellow words for each on-video title. "
+        "Copy one phrase of 1 to 3 words that already appears in that title, in the same order. "
+        "Pick the name, number, or payoff a viewer should notice. Do not invent words. "
+        'Return JSON only: {"highlights":[{"index":0,"phrase":"WORDS FROM THE TITLE"}]}\n'
+        + json.dumps({"titles": rows})
+    )
+
+
+def classify_title_highlights(titles: Sequence[str], ask: Optional[Callable[[str], str]] = None) -> List[str]:
+    """Ask the text model which words in each title should be yellow."""
+    chosen = [""] * len(titles)
+    if ask is not None:
+        for start in range(0, len(titles), 12):
+            chunk = list(titles[start:start + 12])
+            try:
+                parsed = _parse_json_loose(ask(_title_highlight_prompt(chunk)))
+            except Exception:
+                continue
+            rows = parsed.get("highlights") if isinstance(parsed, dict) else None
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    index = int(row.get("index"))
+                except (TypeError, ValueError):
+                    continue
+                if index < 0 or index >= len(chunk):
+                    continue
+                phrase = accept_highlight_phrase(chunk[index], str(row.get("phrase") or ""))
+                if phrase:
+                    chosen[start + index] = phrase
+    return [phrase or fallback_title_highlight(title) for phrase, title in zip(chosen, titles)]
+
+
+def ask_title_model(prompt: str, *, provider: str = "ollama", model: str = "", base_url: str = "", cancel_event=None) -> str:
+    """Ask the same text model the dashboard uses. This Windows session stays on the PC."""
+    from .local.llm import call_local_llm
+    from .ollama_machines import LOCAL_OLLAMA_URL, local_standalone_mode
+
+    selected = (provider or "ollama").strip().lower() or "ollama"
+    url = base_url or None
+    if selected == "ollama" and local_standalone_mode():
+        url = LOCAL_OLLAMA_URL
+    return call_local_llm(
+        prompt, model=model or None, provider=selected, base_url=url, cancel_event=cancel_event,
+    )
+
+
 def _is_generic_hook(title: str) -> bool:
     folded = str(title or "").casefold()
     return any(phrase in folded for phrase in _GENERIC_HOOKS)

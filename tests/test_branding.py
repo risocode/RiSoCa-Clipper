@@ -8,6 +8,17 @@ from shorts_generator import branding
 
 
 class BrandingDiscoveryTests(unittest.TestCase):
+    def test_pricedown_is_listed_for_the_title(self):
+        fonts = branding.branding_title_fonts()
+        pricedown = next(item for item in fonts if item["family"] == "Pricedown")
+        self.assertEqual(pricedown["ass_family"], "Pricedown Black")
+        self.assertEqual(pricedown["filename"], "Pricedown.otf")
+        self.assertTrue(pricedown["url"].endswith("/api/branding/fonts/Pricedown.otf"))
+        self.assertTrue(Path(pricedown["path"]).is_file())
+        self.assertEqual(branding.resolve_branding_font("Pricedown.otf").name, "Pricedown.otf")
+        self.assertIsNone(branding.resolve_branding_font(r"..\Pricedown.otf"))
+
+
     def test_discovers_existing_top_and_bottom_assets(self):
         assets = branding.discover_branding_assets()
         top_names = {item["filename"] for item in assets["top_logo"]}
@@ -107,6 +118,10 @@ class BrandingSelectionTests(unittest.TestCase):
         self.assertEqual(choice["title_font_size"], 70)
         self.assertEqual(choice["title_font_family"], "Montserrat")
         self.assertEqual(choice["title_font_style"], "regular")
+        self.assertEqual(choice["title_highlight"], "")
+        custom = branding.normalize_branding_settings({"branding_title_highlight": " gta 6,  GTA VI "})
+        self.assertEqual(custom["branding_title_highlight"], "gta 6, GTA VI")
+        self.assertEqual(branding.select_clip_branding(custom, mode="new", rng=random.Random(1))["title_highlight"], "gta 6, GTA VI")
         broken = branding.normalize_branding_settings({"branding_title_font_style": "script", "branding_title_font_size": 9})
         self.assertEqual(broken["branding_title_font_style"], "bold_italic")
         self.assertEqual(broken["branding_title_font_size"], 28)

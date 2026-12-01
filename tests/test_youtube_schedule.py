@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from shorts_generator.upload_metadata import build_upload_metadata
 from shorts_generator.highlights import _format_hook_title
 from shorts_generator.youtube_schedule import (
-    align_lineup_to_now, assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, youtube_api_error, youtube_insert_body,
+    align_lineup_to_now, assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, upload_lineup, youtube_api_error, youtube_insert_body,
 )
 
 
@@ -67,6 +67,33 @@ class YouTubeScheduleTests(unittest.TestCase):
         again, more = align_lineup_to_now(items, start + timedelta(minutes=5))
         self.assertFalse(again)
         self.assertEqual(more, [])
+
+    def test_new_shorts_follow_the_clips_still_waiting(self):
+        older = {
+            "id": "older", "status": "complete", "finished_at": 10,
+            "result": {"shorts": [
+                {"upload_metadata": {"youtube_video_id": "abc", "youtube_status": "scheduled", "publish_at": "2026-12-01T05:43:00+00:00"}},
+                {"upload_metadata": {"youtube_status": "ready", "publish_at": "2026-12-01T07:43:00+00:00"}},
+            ]},
+        }
+        newer = {
+            "id": "newer", "status": "complete", "finished_at": 20,
+            "result": {"shorts": [
+                {"upload_metadata": {"youtube_status": "ready", "publish_at": "2026-12-01T10:26:00+08:00"}},
+                {"upload_metadata": {"youtube_status": "ready"}},
+            ]},
+        }
+        untouched = {"id": "old", "status": "complete", "finished_at": 1, "result": {"shorts": [{"upload_metadata": {}}]}}
+        self.assertEqual(upload_lineup([newer, untouched, older]), [("older", 0), ("older", 1), ("newer", 0), ("newer", 1)])
+        rows = [older["result"]["shorts"][1]["upload_metadata"], newer["result"]["shorts"][0]["upload_metadata"], newer["result"]["shorts"][1]["upload_metadata"]]
+        sent = older["result"]["shorts"][0]["upload_metadata"]
+        start = datetime(2026, 12, 1, 9, 40, tzinfo=timezone.utc)
+        align_lineup_to_now([sent, *rows], start)
+        self.assertEqual(sent["publish_at"], "2026-12-01T05:43:00+00:00")
+        times = [datetime.fromisoformat(item["publish_at"]) for item in rows]
+        self.assertEqual(times[0], datetime(2026, 12, 1, 10, 40, tzinfo=timezone.utc))
+        self.assertEqual(times[1] - times[0], timedelta(hours=1))
+        self.assertEqual(times[2] - times[1], timedelta(hours=1))
 
     def test_a_publish_time_that_already_passed_stays_on_youtube(self):
         start = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)

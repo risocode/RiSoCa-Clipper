@@ -9,6 +9,7 @@ import random
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .ai_resources import PROJECT_ROOT
 
@@ -32,8 +33,9 @@ DEFAULT_BRANDING_SETTINGS: Dict[str, Any] = {
     "branding_top_logo_margin": 4,
     "branding_title_margin": 18,
     "branding_title_font_size": 40,
-    "branding_title_font_family": "DejaVu Sans",
+    "branding_title_font_family": "Pricedown",
     "branding_title_font_style": "bold_italic",
+    "branding_title_highlight": "",
     "branding_second_logo": False,
     "branding_second_logo_width": 28,
     "branding_second_logo_opacity": 100,
@@ -51,6 +53,109 @@ def branding_root() -> Path:
         if candidate.is_dir():
             return candidate
     return (PROJECT_ROOT / "asssets" / "branding").resolve()
+
+
+def branding_font_dir() -> Path:
+    return branding_root() / "font-style"
+
+
+def _font_name_table(path: Path) -> Dict[tuple, str]:
+    """Read family names. ID 16 is the menu name, and ID 1 is the name the renderer matches."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {}
+    if len(data) < 12:
+        return {}
+    table_count = int.from_bytes(data[4:6], "big")
+    name_offset = None
+    for index in range(table_count):
+        entry = 12 + index * 16
+        if entry + 12 > len(data):
+            return {}
+        if data[entry:entry + 4] == b"name":
+            name_offset = int.from_bytes(data[entry + 8:entry + 12], "big")
+            break
+    if name_offset is None or name_offset + 6 > len(data):
+        return {}
+    count = int.from_bytes(data[name_offset + 2:name_offset + 4], "big")
+    storage = name_offset + int.from_bytes(data[name_offset + 4:name_offset + 6], "big")
+    found: Dict[tuple, str] = {}
+    for index in range(count):
+        record = name_offset + 6 + index * 12
+        if record + 12 > len(data):
+            break
+        platform = int.from_bytes(data[record:record + 2], "big")
+        encoding = int.from_bytes(data[record + 2:record + 4], "big")
+        name_id = int.from_bytes(data[record + 6:record + 8], "big")
+        length = int.from_bytes(data[record + 8:record + 10], "big")
+        offset = int.from_bytes(data[record + 10:record + 12], "big")
+        if name_id not in {1, 16}:
+            continue
+        start = storage + offset
+        raw = data[start:start + length]
+        if len(raw) != length:
+            continue
+        if platform == 3 or platform == 0 or encoding in {1, 10}:
+            text = raw.decode("utf-16-be", "ignore")
+        else:
+            text = raw.decode("latin-1", "ignore")
+        text = " ".join(text.replace("\x00", "").replace(",", " ").split())
+        if text:
+            found[(name_id, platform)] = text
+    return found
+
+
+def _named_font(found: Dict[tuple, str], name_id: int) -> str:
+    for platform in (3, 1, 0):
+        if (name_id, platform) in found:
+            return found[(name_id, platform)]
+    return ""
+
+
+def branding_title_fonts() -> List[Dict[str, str]]:
+    """Fonts dropped in branding/font-style, ready for the on-video title."""
+    directory = branding_font_dir()
+    if not directory.is_dir():
+        return []
+    fonts = []
+    seen = set()
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or path.suffix.casefold() not in {".otf", ".ttf", ".ttc"}:
+            continue
+        try:
+            if path.stat().st_size < 32:
+                continue
+        except OSError:
+            continue
+        names = _font_name_table(path)
+        fallback = " ".join(path.stem.replace("-", " ").replace("_", " ").split()) or "Title font"
+        family = _named_font(names, 16) or _named_font(names, 1) or fallback
+        ass_family = _named_font(names, 1) or family
+        key = family.casefold()
+        if not family or key in seen:
+            continue
+        seen.add(key)
+        fonts.append({
+            "family": family,
+            "ass_family": ass_family,
+            "filename": path.name,
+            "url": f"/api/branding/fonts/{quote(path.name)}",
+            "path": str(path.resolve()),
+        })
+    return fonts
+
+
+def resolve_branding_font(filename: str) -> Optional[Path]:
+    if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
+        return None
+    directory = branding_font_dir().resolve()
+    candidate = (directory / filename).resolve()
+    if candidate.parent != directory or not candidate.is_file():
+        return None
+    if candidate.suffix.casefold() not in {".otf", ".ttf", ".ttc"}:
+        return None
+    return candidate
 
 
 def _version_from_name(filename: str) -> Optional[int]:
@@ -198,7 +303,10 @@ def normalize_branding_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[st
     title_style = str(settings.get("branding_title_font_style") or "").strip()
     settings["branding_title_font_style"] = title_style if title_style in {"regular", "bold", "italic", "bold_italic"} else "bold_italic"
     title_family = " ".join(str(settings.get("branding_title_font_family") or "").replace(",", " ").split())
-    settings["branding_title_font_family"] = title_family or "DejaVu Sans"
+    settings["branding_title_font_family"] = title_family or "Pricedown"
+    highlight = str(settings.get("branding_title_highlight") or "")
+    highlight = ", ".join(" ".join(part.split()) for part in highlight.split(",") if part.strip())
+    settings["branding_title_highlight"] = highlight[:80]
     clamp("branding_second_logo_width", 16, 70)
     clamp("branding_second_logo_opacity", 20, 100)
     clamp("branding_second_logo_margin", 1, 18)
@@ -306,6 +414,7 @@ def select_clip_branding(
         "title_font_size": cfg["branding_title_font_size"],
         "title_font_family": cfg["branding_title_font_family"],
         "title_font_style": cfg["branding_title_font_style"],
+        "title_highlight": cfg["branding_title_highlight"],
         "second_logo_enabled": bool(second_enabled and second_asset),
         "second_logo": second_asset["filename"] if second_asset else None,
         "second_logo_path": second_asset["path"] if second_asset else None,

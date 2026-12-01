@@ -324,6 +324,23 @@ def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path,
     return usable, destination
 
 
+def _assign_title_highlights(highlights, *, provider, model, base_url, cancel_event, emit) -> None:
+    """Let the text model choose the yellow words in each title."""
+    from .highlights import ask_title_model, classify_title_highlights
+
+    titles = [str(item.get("hook_title") or item.get("title") or "") for item in highlights]
+    emit("rendering", 0.0, "Choosing the yellow words")
+
+    def ask(prompt: str) -> str:
+        return ask_title_model(
+            prompt, provider=provider or "ollama", model=model or "",
+            base_url=base_url or "", cancel_event=cancel_event,
+        )
+
+    for item, phrase in zip(highlights, classify_title_highlights(titles, ask)):
+        item["title_highlight"] = phrase
+
+
 def _write_titles_with_copy_model(highlights, model, provider, cancel_event, emit) -> None:
     """Replace on-video titles with the model chosen for short copy. Keep the originals if it fails."""
     from .highlights import _format_hook_title, _parse_json_loose
@@ -430,6 +447,7 @@ def _render_youtube_chapters(
     burn_captions = bool(captions and burn_segments)
     highlights = highlights_from_chapters(chapters, captions_missing=bool(captions) and not burn_segments)
     check_cancelled()
+    _assign_title_highlights(highlights, provider="ollama", model="", base_url="", cancel_event=cancel_event, emit=emit)
     emit("rendering", 0.0, f"Rendering {len(highlights)} YouTube chapters")
     shorts = crop_highlights_local(
         source_path, highlights, aspect_ratio=aspect_ratio,
@@ -839,6 +857,10 @@ def _run_local_in_workspace(
         )
     print(f"[pipeline/local] cropping {len(top)} of {len(all_highlights)} candidates", flush=True)
     check_cancelled()
+    _assign_title_highlights(
+        top, provider=provider_name, model=model_name, base_url=text_base_url,
+        cancel_event=cancel_event, emit=emit,
+    )
     emit("rendering", 0.0, f"Rendering {len(top)} captioned clips")
 
     shorts = crop_highlights_local(

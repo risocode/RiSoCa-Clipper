@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from ..branding import public_branding_meta, select_clip_branding
+from ..branding import branding_title_fonts, public_branding_meta, select_clip_branding
 from ..config import LOCAL_OUTPUT_DIR
 from .reframing import estimate_subject_crop
 
@@ -38,6 +38,14 @@ def _font_roots() -> List[Path]:
 
 def find_caption_font_file(family: str) -> Optional[Path]:
     """Locate an installed font file for libass; browser fonts are not sufficient."""
+    wanted = " ".join(str(family or "").replace(",", " ").split()).casefold()
+    if wanted:
+        for item in branding_title_fonts():
+            names = {item["family"].casefold(), str(item.get("ass_family") or "").casefold()}
+            if wanted in names:
+                candidate = Path(item["path"])
+                if candidate.is_file():
+                    return candidate.resolve()
     if family not in CAPTION_FONT_CHOICES:
         return None
     roots = _font_roots()
@@ -79,6 +87,15 @@ def find_caption_font_file(family: str) -> Optional[Path]:
 
 def available_caption_fonts() -> List[str]:
     return [family for family in CAPTION_FONT_CHOICES if find_caption_font_file(family)]
+
+
+def available_title_fonts() -> List[str]:
+    """System caption fonts plus every font file in branding/font-style."""
+    families = [item["family"] for item in branding_title_fonts()]
+    for family in available_caption_fonts():
+        if family.casefold() not in {item.casefold() for item in families}:
+            families.append(family)
+    return families
 
 
 class CancelledError(RuntimeError):
@@ -246,14 +263,95 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
-def _hook_title_lines(title: str) -> List[str]:
-    """Turn a clip title into the single on-video hook under the top logo."""
+def _restore_highlight_tail(words: List[str], source: List[str], phrases: List[str]) -> List[str]:
+    """Keep the rest of a highlight phrase when the title cut lands in the middle of it."""
+    if not words or not source or not phrases:
+        return words
+    start = next((index for index in range(len(source) - len(words) + 1) if source[index:index + len(words)] == words), None)
+    if start is None:
+        return words
+    cursor = start + len(words)
+    for phrase in phrases:
+        tokens = phrase.split()
+        if not tokens:
+            continue
+        for phrase_start in range(max(0, cursor - len(tokens) + 1), cursor + 1):
+            phrase_end = phrase_start + len(tokens)
+            if phrase_end <= cursor or phrase_end > len(source):
+                continue
+            if source[phrase_start:phrase_end] == tokens:
+                return words + source[cursor:phrase_end]
+    return words
+
+
+def _hook_title_lines(title: str, highlight: Optional[str] = None) -> List[str]:
+    """Turn a clip title into one or two centered lines under the top logo.
+
+    The first three words stay on line one. Word four onward goes on line two.
+    A title of three words or fewer stays on one line. Any yellow-word phrase
+    that the cut splits is kept whole.
+    """
     from ..highlights import _format_hook_title
 
     text = _format_hook_title(title)
     if not text:
         return []
-    return [text.upper()]
+    words = text.upper().split()
+    source = [token.upper() for token in re.findall(r"[A-Za-z0-9]+", str(title or ""))]
+    phrases = _title_highlight_phrases(None if highlight is None else {"title_highlight": highlight})
+    words = _restore_highlight_tail(words, source, phrases)
+    if len(words) <= 3:
+        return [" ".join(words)]
+    return [" ".join(words[:3]), " ".join(words[3:])]
+
+
+def _title_highlight_phrases(branding: Optional[Dict]) -> List[str]:
+    """Phrases that stay yellow. The rest of the title stays white."""
+    if not branding or "title_highlight" not in branding:
+        raw = "GTA 6"
+    else:
+        raw = str(branding.get("title_highlight") or "")
+    phrases = []
+    for part in raw.split(","):
+        phrase = " ".join(part.upper().split())
+        if phrase and phrase not in phrases:
+            phrases.append(phrase)
+    phrases.sort(key=len, reverse=True)
+    return phrases
+
+
+def _paint_hook_line(line: str, phrases: List[str]) -> str:
+    """White line with the highlight phrases colored yellow."""
+    if not line:
+        return ""
+    spans = []
+    occupied = [False] * len(line)
+    for phrase in phrases:
+        start = 0
+        while True:
+            index = line.find(phrase, start)
+            if index < 0:
+                break
+            end = index + len(phrase)
+            before = index == 0 or not line[index - 1].isalnum()
+            after = end == len(line) or not line[end].isalnum()
+            if before and after and not any(occupied[index:end]):
+                spans.append((index, end))
+                for pos in range(index, end):
+                    occupied[pos] = True
+            start = index + max(1, len(phrase))
+    if not spans:
+        return _ass_escape(line)
+    pieces = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start > cursor:
+            pieces.append(_ass_escape(line[cursor:start]))
+        pieces.append("{\\c&H004AE1FF&}" + _ass_escape(line[start:end]) + "{\\c&H00FFFFFF&}")
+        cursor = end
+    if cursor < len(line):
+        pieces.append(_ass_escape(line[cursor:]))
+    return "".join(pieces)
 
 
 def _png_pixel_size(path: Path) -> Optional[tuple]:
@@ -291,11 +389,16 @@ def _hook_title_top(crop_w: int, crop_h: int, branding: Optional[Dict]) -> int:
     return max(4, int(round(crop_h * margin_percent / 100)))
 
 
-def _fit_hook_font_size(line: str, base_size: int, available_width: int) -> int:
-    estimated = len(line) * base_size * 0.62
-    if not line or estimated <= available_width:
-        return base_size
-    return max(18, int(base_size * available_width / estimated))
+def _title_horizontal_scale(lines: List[str], base_size: int, available_width: int) -> int:
+    """Keep the chosen title height. Squeeze only the width when a line would leave the frame."""
+    scales = []
+    for line in lines:
+        estimated = len(line) * base_size * 0.48
+        if not line or estimated <= available_width:
+            scales.append(100)
+        else:
+            scales.append(max(55, int(available_width / estimated * 100)))
+    return min(scales) if scales else 100
 
 
 def _title_type(branding: Optional[Dict], height: int) -> tuple:
@@ -307,7 +410,12 @@ def _title_type(branding: Optional[Dict], height: int) -> tuple:
         requested = 40
     requested = max(28, min(84, requested))
     size = max(18, round(height / 1080 * requested))
-    family = " ".join(str(branding.get("title_font_family") or "DejaVu Sans").replace(",", " ").split()) or "DejaVu Sans"
+    family = " ".join(str(branding.get("title_font_family") or "Pricedown").replace(",", " ").split()) or "Pricedown"
+    wanted = family.casefold()
+    for item in branding_title_fonts():
+        if item["family"].casefold() == wanted:
+            family = item.get("ass_family") or family
+            break
     style = str(branding.get("title_font_style") or "bold_italic")
     if style not in CAPTION_FONT_STYLES:
         style = "bold_italic"
@@ -318,29 +426,28 @@ def _title_type(branding: Optional[Dict], height: int) -> tuple:
 def _hook_title_ass_document(
     lines: List[str], width: int, height: int, duration: float, top: int, branding: Optional[Dict] = None,
 ) -> str:
-    """Build the on-video title as one yellow hook under the logo."""
+    """Build the centered on-video title. Words are white, and the highlight phrase is yellow."""
     base_size, family, bold, italic = _title_type(branding, height)
     side_margin = max(12, round(width * 0.06))
     available = max(40, width - 2 * side_margin)
-    sizes = [_fit_hook_font_size(line, base_size, available) for line in lines[:2]]
+    shown = lines[:2]
+    size = base_size
+    scale_x = _title_horizontal_scale(shown, base_size, available)
     outline = max(2, round(height * 0.0035))
     shadow = max(1, round(height * 0.002))
+    phrases = _title_highlight_phrases(branding)
     styles = []
     events = []
     cursor = max(1, int(top))
     end = _ass_timestamp(max(0.1, duration))
-    style_names = ("HookWhite", "HookYellow")
-    colors = ("&H00FFFFFF", "&H004AE1FF")
-    for index, line in enumerate(lines[:2]):
-        style = style_names[min(index, 1)]
-        color = "&H004AE1FF" if len(lines) == 1 else colors[min(index, 1)]
-        size = sizes[index]
+    for index, line in enumerate(shown):
+        style = "HookLine1" if index == 0 else "HookLine2"
         styles.append(
-            f"Style: {style},{family},{size},{color},{color},&H00000000,&H96000000,"
-            f"{bold},{italic},0,0,100,100,0,0,1,{outline},{shadow},8,{side_margin},{side_margin},{cursor},1"
+            f"Style: {style},{family},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,"
+            f"{bold},{italic},0,0,{scale_x},100,0,0,1,{outline},{shadow},8,{side_margin},{side_margin},{cursor},1"
         )
         events.append(
-            f"Dialogue: 0,0:00:00.00,{end},{style},,0,0,{cursor},,{_ass_escape(line)}"
+            f"Dialogue: 0,0:00:00.00,{end},{style},,{side_margin},{side_margin},{cursor},,{{\\an8}}{_paint_hook_line(line, phrases)}"
         )
         cursor += max(1, round(size * 0.92))
     header = [
@@ -359,18 +466,19 @@ def _write_hook_title_ass(
     title: str, out_path: str, width: int, height: int, duration: float,
     branding: Optional[Dict] = None, font_family: str = "DejaVu Sans",
 ) -> Optional[str]:
-    lines = _hook_title_lines(title)
+    lines = _hook_title_lines(title, ", ".join(_title_highlight_phrases(branding)))
     if not lines:
         return None
-    _, family, _, _ = _title_type(branding, height)
-    if find_caption_font_file(family):
-        resolved = family
+    _, ass_family, _, _ = _title_type(branding, height)
+    display = " ".join(str((branding or {}).get("title_font_family") or "").replace(",", " ").split())
+    if find_caption_font_file(display) or find_caption_font_file(ass_family):
+        resolved = display or ass_family
     elif find_caption_font_file("DejaVu Sans"):
         resolved = "DejaVu Sans"
     elif find_caption_font_file(font_family):
         resolved = font_family
     else:
-        raise ValueError(f"The title font '{family}' is not installed, so the hook title cannot be drawn on the clip.")
+        raise ValueError(f"The title font '{display or ass_family}' is not installed, so the hook title cannot be drawn on the clip.")
     drawn = dict(branding or {})
     drawn["title_font_family"] = resolved
     document = _hook_title_ass_document(lines, width, height, duration, _hook_title_top(width, height, branding), drawn)
@@ -868,6 +976,7 @@ def crop_highlights_local(
         run_dir = os.path.join(out_dir, f"{run_name}_{suffix}")
         suffix += 1
     os.makedirs(run_dir)
+    from ..highlights import join_title_highlights
     results: List[Dict] = []
     count = len(highlights)
     for index, highlight in enumerate(highlights, 1):
@@ -883,6 +992,10 @@ def crop_highlights_local(
         try:
             render_info = {}
             branding = select_clip_branding(branding_settings, mode="new")
+            branding = dict(branding)
+            branding["title_highlight"] = join_title_highlights(
+                highlight.get("title_highlight"), branding.get("title_highlight"),
+            )
             crop_clip_local(
                 source_path, float(highlight["start_time"]), float(highlight["end_time"]),
                 aspect_ratio, out_path, transcript_segments=transcript_segments,

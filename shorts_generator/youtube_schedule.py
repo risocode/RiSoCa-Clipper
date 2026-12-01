@@ -116,6 +116,42 @@ def align_lineup_to_now(items: List[Dict], now: Optional[datetime] = None):
     return changed, youtube_updates
 
 
+def upload_lineup(jobs: List[dict]) -> List[tuple]:
+    """Publish order for the upload page.
+
+    The last job that already has a clip on YouTube comes first, including the
+    clip that was sent. The newest finished job follows it. Older jobs that
+    were never sent stay in history.
+    """
+    finished = [
+        job for job in jobs
+        if isinstance(job, dict) and job.get("status") == "complete" and (job.get("result") or {}).get("shorts")
+    ]
+    finished.sort(key=lambda item: item.get("finished_at") or item.get("started_at") or 0)
+    if not finished:
+        return []
+    latest = finished[-1]
+    prior = None
+    for job in reversed(finished[:-1]):
+        shorts = (job.get("result") or {}).get("shorts") or []
+        sent = False
+        for clip in shorts:
+            metadata = clip.get("upload_metadata") or {}
+            if str(metadata.get("youtube_video_id") or "").strip() or metadata.get("youtube_status") == "scheduled":
+                sent = True
+                break
+        if sent:
+            prior = job
+            break
+    rows = []
+    if prior is not None and prior.get("id") != latest.get("id"):
+        for index, _clip in enumerate((prior.get("result") or {}).get("shorts") or []):
+            rows.append((str(prior.get("id") or ""), index))
+    for index, _clip in enumerate((latest.get("result") or {}).get("shorts") or []):
+        rows.append((str(latest.get("id") or ""), index))
+    return rows
+
+
 def repair_stale_publish_times(items: List[Dict], now: Optional[datetime] = None) -> bool:
     """Move an elapsed lineup forward. The first open clip publishes one hour from now."""
     moment = _moment(now)

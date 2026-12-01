@@ -1,4 +1,5 @@
 """YouTube chapters become one short each, without a highlight search."""
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -205,6 +206,113 @@ class YouTubeChapterTests(unittest.TestCase):
             spoken_text = handler._youtube_transcript(clip, job["result"]["transcript"]["segments"])
             self.assertIn("the suspension is upgraded", spoken_text)
             self.assertNotIn("no burned captions", spoken_text)
+
+    def test_repair_continues_after_finished_chapters(self):
+        spoken = [{"start": 1, "end": 2, "text": "already spoken"}]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "chapters"
+            folder.mkdir()
+            source = root / "source.mp4"
+            source.write_bytes(b"source")
+            done = folder / "01 - Intro.mp4"
+            done.write_bytes(b"done")
+            done.with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8")
+            pending = folder / "02 - Next.mp4"
+            pending.write_bytes(b"old")
+            recovered = folder / "02 - Next_spoken_abc123.mp4"
+            recovered.write_bytes(b"recovered")
+            recovered.with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nnext\n", encoding="utf-8")
+            missing = folder / "03 - Later.mp4"
+            missing.write_bytes(b"old")
+            job = {
+                "status": "complete",
+                "options": {"clip_source": "youtube_chapters", "captions": True, "output_dir": str(root), "aspect_ratio": "9:16", "framing": "full_blur"},
+                "output_folder": str(folder),
+                "result": {
+                    "source_path": str(source),
+                    "transcript": {"segments": spoken, "duration": 90},
+                    "shorts": [
+                        {"title": "Intro", "hook_title": "Intro", "start_time": 0, "end_time": 10, "clip_url": str(done), "captions_path": str(done.with_suffix(".srt")), "description": "YouTube chapter", "upload_metadata": {"title": "Intro"}},
+                        {"title": "Next", "hook_title": "Next", "start_time": 10, "end_time": 20, "clip_url": str(pending), "description": CAPTION_MISSING_NOTE, "upload_metadata": {"title": "Next"}},
+                        {"title": "Later", "hook_title": "Later", "start_time": 20, "end_time": 30, "clip_url": str(missing), "description": CAPTION_MISSING_NOTE, "upload_metadata": {"title": "Later"}},
+                    ],
+                },
+            }
+            rendered = []
+
+            def crop(*args, **kwargs):
+                rendered.append(kwargs["hook_title"])
+                Path(args[4]).write_bytes(b"new")
+                Path(args[4]).with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nlater\n", encoding="utf-8")
+
+            def fail_transcribe(*_args, **_kwargs):
+                raise AssertionError("transcript already saved")
+
+            with patch("shorts_generator.dashboard.probe_video", return_value={"duration": 90}), \
+                 patch("shorts_generator.dashboard.measure_loudness", return_value=-16.0), \
+                 patch("shorts_generator.dashboard.upload_enabled", return_value=False):
+                outcome = rerender_chapter_spoken_captions(job, transcribe=fail_transcribe, crop=crop)
+            self.assertEqual(rendered, ["Later"])
+            self.assertEqual(outcome["count"], 3)
+            self.assertEqual(Path(job["result"]["shorts"][1]["clip_url"]).name, "02 - Next_spoken_abc123.mp4")
+            self.assertEqual(job["result"]["shorts"][0]["start_time"], 0)
+            self.assertEqual(job["result"]["shorts"][2]["hook_title"], "Later")
+
+    def test_a_broken_spoken_file_is_rendered_again(self):
+        spoken = [{"start": 1, "end": 2, "text": "listen anywhere"}]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "chapters"
+            folder.mkdir()
+            source = root / "source.mp4"
+            source.write_bytes(b"source")
+            original = folder / "26 - Listen to Music Anywhere.mp4"
+            original.write_bytes(b"old")
+            broken = folder / "26 - Listen to Music Anywhere_spoken_cb9e5d.mp4"
+            broken.write_bytes(b"partial")
+            broken.with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nmusic\n", encoding="utf-8")
+            job = {
+                "status": "complete",
+                "options": {"clip_source": "youtube_chapters", "captions": True, "output_dir": str(root), "aspect_ratio": "9:16", "framing": "full_blur"},
+                "output_folder": str(folder),
+                "result": {
+                    "source_path": str(source),
+                    "transcript": {"segments": spoken, "duration": 600},
+                    "shorts": [{
+                        "title": "Listen To Music Anywhere",
+                        "hook_title": "Listen To Music Anywhere",
+                        "start_time": 548,
+                        "end_time": 562,
+                        "clip_url": str(original),
+                        "description": CAPTION_MISSING_NOTE,
+                        "upload_metadata": {"title": "Listen To Music Anywhere"},
+                    }],
+                },
+            }
+
+            def probe(path):
+                if str(path).endswith("_spoken_cb9e5d.mp4"):
+                    raise subprocess.CalledProcessError(1, "ffprobe")
+                if str(path).endswith("source.mp4"):
+                    return {"duration": 700}
+                return {"duration": 14}
+
+            def crop(*args, **kwargs):
+                self.assertEqual(kwargs["hook_title"], "Listen To Music Anywhere")
+                self.assertEqual(args[1], 548)
+                self.assertEqual(args[2], 562)
+                Path(args[4]).write_bytes(b"new")
+                Path(args[4]).with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nmusic\n", encoding="utf-8")
+
+            with patch("shorts_generator.dashboard.probe_video", side_effect=probe), \
+                 patch("shorts_generator.dashboard.measure_loudness", return_value=-16.0), \
+                 patch("shorts_generator.dashboard.upload_enabled", return_value=False):
+                rerender_chapter_spoken_captions(job, crop=crop)
+            saved = Path(job["result"]["shorts"][0]["clip_url"])
+            self.assertNotEqual(saved.name, broken.name)
+            self.assertTrue(saved.with_suffix(".srt").is_file())
+            self.assertFalse(broken.exists())
 
     def test_create_offers_spoken_captions_for_a_finished_chapter_job(self):
         page = Path(__file__).resolve().parents[1] / "shorts_generator" / "web" / "dashboard.html"

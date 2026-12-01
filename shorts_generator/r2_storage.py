@@ -12,7 +12,13 @@ def _setting(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
+# Paused on purpose. Finished clips stay on this computer until this is turned back on.
+CLOUDFLARE_UPLOADS_ENABLED = False
+
+
 def upload_enabled() -> bool:
+    if not CLOUDFLARE_UPLOADS_ENABLED:
+        return False
     return _setting("R2_AUTO_UPLOAD", "false").lower() in {"1", "true", "yes", "on"}
 
 

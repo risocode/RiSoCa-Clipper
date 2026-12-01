@@ -287,5 +287,25 @@ class AnchoredHighlightTests(unittest.TestCase):
         self.assertEqual(sorted(h["start_time"] for h in result["highlights"]), [0.0, 30.0, 60.0])
 
 
+class TitleHighlightTests(unittest.TestCase):
+    def test_the_model_phrase_is_used_when_it_is_in_the_title(self):
+        from shorts_generator.highlights import classify_title_highlights
+
+        titles = ["Hidden Mechanics In GTA 6", "Last Lap Tire Snag"]
+
+        def ask(_prompt):
+            return '{"highlights":[{"index":0,"phrase":"gta 6"},{"index":1,"phrase":"not in the title"}]}'
+
+        phrases = classify_title_highlights(titles, ask)
+        self.assertEqual(phrases[0], "GTA 6")
+        self.assertEqual(phrases[1], "TIRE SNAG")
+
+    def test_a_missing_model_still_picks_words_from_the_title(self):
+        from shorts_generator.highlights import classify_title_highlights
+
+        phrases = classify_title_highlights(["Hidden Mechanics In GTA 6"], ask=None)
+        self.assertEqual(phrases, ["GTA 6"])
+
+
 if __name__ == "__main__":
     unittest.main()

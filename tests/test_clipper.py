@@ -139,17 +139,36 @@ class HookTitleOverlayTests(unittest.TestCase):
     def test_hook_title_is_one_short_uppercase_line(self):
         self.assertEqual(
             _hook_title_lines("Hey Mom I Just Won / You 44 Thousand"),
-            ["HEY MOM I JUST WON"],
+            ["HEY MOM I", "JUST WON"],
         )
         self.assertEqual(
             _hook_title_lines("Hey Mom I Just Won You 44"),
-            ["HEY MOM I JUST WON YOU 44"],
+            ["HEY MOM I", "JUST WON YOU 44"],
         )
+        self.assertEqual(_hook_title_lines("Car Flip Pass"), ["CAR FLIP PASS"])
         self.assertEqual(_hook_title_lines(""), [])
         self.assertEqual(
-            _hook_title_lines("If You Steal a Car in GTA 6, / I'll Pay For It!"),
-            ["IF YOU STEAL A CAR IN GTA"],
+            _hook_title_lines("Hidden Mechanics In GTA 6"),
+            ["HIDDEN MECHANICS IN", "GTA 6"],
         )
+        self.assertEqual(
+            _hook_title_lines("If You Steal a Car in GTA 6, / I'll Pay For It!"),
+            ["IF YOU STEAL", "A CAR IN GTA 6"],
+        )
+        self.assertEqual(
+            _hook_title_lines("One Two Three Four Five Six Last Lap", "LAST LAP"),
+            ["ONE TWO THREE", "FOUR FIVE SIX LAST LAP"],
+        )
+        self.assertEqual(
+            _hook_title_lines("If You Steal a Car in GTA 6, / I'll Pay For It!", "MONEY"),
+            ["IF YOU STEAL", "A CAR IN GTA"],
+        )
+        money = _hook_title_ass_document(
+            ["HIDDEN MECHANICS IN", "THE MONEY"], 1080, 1920, 12.0, 100,
+            {"title_highlight": "MONEY"},
+        )
+        self.assertIn("{\\c&H004AE1FF&}MONEY{\\c&H00FFFFFF&}", money)
+        self.assertNotIn("{\\c&H004AE1FF&}GTA", money)
 
     def test_title_is_drawn_under_the_top_logo_for_the_whole_clip(self):
         png = Path(__file__).resolve().parents[1] / "asssets" / "branding" / "top-logo" / "risoca-top-logo-v1.png"
@@ -170,16 +189,27 @@ class HookTitleOverlayTests(unittest.TestCase):
         self.assertIn("PlayResX: 1080", document)
         self.assertIn("PlayResY: 1920", document)
         self.assertIn("&H00FFFFFF", document)
-        self.assertIn("&H004AE1FF", document)
+        self.assertNotIn("&H004AE1FF", document)
         self.assertIn("HEY MOM I JUST WON", document)
         self.assertIn("YOU 44 THOUSAND", document)
+        self.assertIn("{\\an8}", document)
         self.assertIn("0:01:05.00", document)
         styles = [line for line in document.splitlines() if line.startswith("Style:")]
-        alignment = styles[0].split(",")[18]
-        self.assertEqual(alignment, "8")
+        self.assertEqual(styles[0].split(",")[18], "8")
+        self.assertEqual(styles[1].split(",")[18], "8")
+        self.assertEqual(styles[0].split(",")[2], styles[1].split(",")[2])
         margin = int(styles[0].split(",")[21])
         self.assertEqual(margin, top)
         self.assertGreater(int(styles[1].split(",")[21]), margin)
+        side = styles[0].split(",")
+        self.assertEqual(side[19], side[20])
+        highlighted = _hook_title_ass_document(
+            ["HIDDEN MECHANICS IN", "GTA 6"], 1080, 1920, 29.0, top,
+            {"title_highlight": "GTA 6"},
+        )
+        self.assertIn("{\\c&H004AE1FF&}GTA 6{\\c&H00FFFFFF&}", highlighted)
+        self.assertIn("HIDDEN MECHANICS IN", highlighted)
+        self.assertNotIn("{\\c&H004AE1FF&}HIDDEN", highlighted)
         styled = _hook_title_ass_document(
             ["ONE SHORT HOOK"], 1080, 1920, 12.0, top,
             {"title_font_size": 60, "title_font_family": "Montserrat", "title_font_style": "regular"},
@@ -221,6 +251,35 @@ class HookTitleOverlayTests(unittest.TestCase):
         self.assertEqual(short_inputs, [])
         self.assertEqual(short_index, 1)
         self.assertEqual(skipped, [])
+
+
+class TitleFontCatalogTests(unittest.TestCase):
+    def test_pricedown_is_a_title_font_and_not_a_caption_font(self):
+        from shorts_generator.local.clipper import available_caption_fonts, available_title_fonts, find_caption_font_file
+
+        self.assertIn("Pricedown", available_title_fonts())
+        self.assertNotIn("Pricedown", available_caption_fonts())
+        font = find_caption_font_file("Pricedown")
+        self.assertIsNotNone(font)
+        self.assertEqual(font.name, "Pricedown.otf")
+        document = _hook_title_ass_document(
+            ["GTA 6"], 1080, 1920, 5.0, 100,
+            {"title_font_family": "Pricedown", "title_font_style": "regular"},
+        )
+        self.assertIn(",Pricedown Black,", document)
+        self.assertIsNotNone(find_caption_font_file("Pricedown Black"))
+        import tempfile
+        from shorts_generator.local.clipper import _write_hook_title_ass
+        with tempfile.TemporaryDirectory() as folder:
+            ass_path = _write_hook_title_ass(
+                "Hidden Mechanics In GTA 6", str(Path(folder) / "clip.mp4"),
+                1080, 1920, 8.0,
+                {"title_font_family": "Pricedown", "title_font_style": "bold_italic"},
+            )
+            written = Path(ass_path).read_text(encoding="utf-8-sig")
+        self.assertIn(",Pricedown Black,", written)
+        self.assertNotIn("DejaVu", written)
+        self.assertNotIn(",Arial,", written)
 
 
 if __name__ == "__main__":
