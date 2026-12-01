@@ -470,6 +470,40 @@ def list_xai_models() -> list:
     return sorted(set(names))
 
 
+def call_xai_vision(prompt: str, images: list, model: str = None) -> str:
+    """Send keyframes to Grok. Image bytes stay on the xAI request and never go to the local 8B model."""
+    if not images:
+        raise RuntimeError("Grok received no frames to inspect.")
+    selected_model = model or XAI_MODEL
+    try:
+        from openai import OpenAI  # type: ignore
+    except ImportError as e:
+        raise RuntimeError(
+            "openai is required for Grok. Install it with:\n"
+            "    pip install -r requirements-local.txt"
+        ) from e
+    content = [{"type": "text", "text": prompt}]
+    for image in images:
+        encoded = image if isinstance(image, str) else base64.b64encode(image).decode("ascii")
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
+        })
+    client = OpenAI(api_key=require_xai_key(), base_url=XAI_BASE_URL)
+    try:
+        response = client.chat.completions.create(
+            model=selected_model,
+            temperature=0.1,
+            messages=[{"role": "user", "content": content}],
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Grok could not inspect the frames with {selected_model}.") from exc
+    answer = response.choices[0].message.content or ""
+    if not answer:
+        raise RuntimeError(f"Grok returned no frame observations from {selected_model}.")
+    return answer
+
+
 def call_xai_llm(prompt: str, model: str = None) -> str:
     """xAI Grok chat backend. The API matches OpenAI chat completions."""
     try:

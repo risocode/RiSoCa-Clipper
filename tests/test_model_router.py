@@ -61,21 +61,25 @@ class GrokRouterTests(unittest.TestCase):
         plan = route_grok_models(GROK_MODELS, "automatic")
         self.assertEqual(plan["highlight_model"], "grok-4.7")
         self.assertEqual(plan["copy_model"], "grok-4.20-0309-non-reasoning")
+        self.assertEqual(plan["vision_model"], "grok-4.7")
 
     def test_a_dated_snapshot_does_not_outrank_the_current_flagship(self):
         plan = route_grok_models(GROK_MODELS, "quality")
         self.assertEqual(plan["highlight_model"], "grok-4.7")
         self.assertEqual(plan["copy_model"], "grok-4.7")
+        self.assertEqual(plan["vision_model"], "grok-4.7")
 
     def test_balanced_keeps_the_newest_model_for_the_hardest_jobs_only(self):
         plan = route_grok_models(GROK_MODELS, "balanced")
         self.assertEqual(plan["highlight_model"], "grok-4.6")
         self.assertEqual(plan["copy_model"], "grok-4.20-0309-non-reasoning")
+        self.assertEqual(plan["vision_model"], "grok-4.6")
 
     def test_manual_selection_is_used_for_highlights(self):
         plan = route_grok_models(GROK_MODELS, "manual", "grok-4.3")
         self.assertEqual(plan["highlight_model"], "grok-4.3")
         self.assertEqual(plan["copy_model"], "grok-4.20-0309-non-reasoning")
+        self.assertEqual(plan["vision_model"], "grok-4.3")
 
 
 if __name__ == "__main__":

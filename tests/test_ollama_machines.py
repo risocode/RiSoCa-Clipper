@@ -344,6 +344,7 @@ if(runpod.models[0].name!=='qwen3:32b-q8_0'||runpod.models[0].vision) throw new 
         self.assertEqual(set(meta), {
             "top_logo", "bottom_follow", "randomized", "top_logo_enabled", "bottom_follow_enabled",
             "top_logo_width", "top_logo_opacity", "top_logo_margin", "title_margin",
+            "title_font_size", "title_font_family", "title_font_style",
             "second_logo", "second_logo_enabled", "second_logo_width", "second_logo_opacity", "second_logo_margin",
             "bottom_follow_width", "bottom_follow_margin", "bottom_follow_duration",
         })

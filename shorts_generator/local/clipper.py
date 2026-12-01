@@ -298,18 +298,31 @@ def _fit_hook_font_size(line: str, base_size: int, available_width: int) -> int:
     return max(18, int(base_size * available_width / estimated))
 
 
-def _hook_title_ass_document(lines: List[str], width: int, height: int, duration: float, top: int) -> str:
+def _title_type(branding: Optional[Dict], height: int) -> tuple:
+    """Read the title's own font. Caption settings do not change it."""
+    branding = branding or {}
+    try:
+        requested = int(branding.get("title_font_size", 40) or 40)
+    except (TypeError, ValueError):
+        requested = 40
+    requested = max(28, min(84, requested))
+    size = max(18, round(height / 1080 * requested))
+    family = " ".join(str(branding.get("title_font_family") or "DejaVu Sans").replace(",", " ").split()) or "DejaVu Sans"
+    style = str(branding.get("title_font_style") or "bold_italic")
+    if style not in CAPTION_FONT_STYLES:
+        style = "bold_italic"
+    bold, italic = CAPTION_FONT_STYLES[style]
+    return size, family, bold, italic
+
+
+def _hook_title_ass_document(
+    lines: List[str], width: int, height: int, duration: float, top: int, branding: Optional[Dict] = None,
+) -> str:
     """Build the on-video title as one yellow hook under the logo."""
-    phone_height = 240 * 16 / 9
-    first_size = max(18, round(height * 14 / phone_height))
-    second_size = max(20, round(height * 16 / phone_height))
+    base_size, family, bold, italic = _title_type(branding, height)
     side_margin = max(12, round(width * 0.06))
     available = max(40, width - 2 * side_margin)
-    sizes = [
-        _fit_hook_font_size(lines[0], first_size if len(lines) > 1 else second_size, available),
-    ]
-    if len(lines) > 1:
-        sizes.append(_fit_hook_font_size(lines[1], second_size, available))
+    sizes = [_fit_hook_font_size(line, base_size, available) for line in lines[:2]]
     outline = max(2, round(height * 0.0035))
     shadow = max(1, round(height * 0.002))
     styles = []
@@ -323,8 +336,8 @@ def _hook_title_ass_document(lines: List[str], width: int, height: int, duration
         color = "&H004AE1FF" if len(lines) == 1 else colors[min(index, 1)]
         size = sizes[index]
         styles.append(
-            f"Style: {style},DejaVu Sans,{size},{color},{color},&H00000000,&H96000000,"
-            f"-1,-1,0,0,100,100,0,0,1,{outline},{shadow},8,{side_margin},{side_margin},{cursor},1"
+            f"Style: {style},{family},{size},{color},{color},&H00000000,&H96000000,"
+            f"{bold},{italic},0,0,100,100,0,0,1,{outline},{shadow},8,{side_margin},{side_margin},{cursor},1"
         )
         events.append(
             f"Dialogue: 0,0:00:00.00,{end},{style},,0,0,{cursor},,{_ass_escape(line)}"
@@ -349,9 +362,18 @@ def _write_hook_title_ass(
     lines = _hook_title_lines(title)
     if not lines:
         return None
-    if find_caption_font_file("DejaVu Sans") is None and find_caption_font_file(font_family) is None:
-        raise ValueError("DejaVu Sans is not installed, so the hook title cannot be drawn on the clip.")
-    document = _hook_title_ass_document(lines, width, height, duration, _hook_title_top(width, height, branding))
+    _, family, _, _ = _title_type(branding, height)
+    if find_caption_font_file(family):
+        resolved = family
+    elif find_caption_font_file("DejaVu Sans"):
+        resolved = "DejaVu Sans"
+    elif find_caption_font_file(font_family):
+        resolved = font_family
+    else:
+        raise ValueError(f"The title font '{family}' is not installed, so the hook title cannot be drawn on the clip.")
+    drawn = dict(branding or {})
+    drawn["title_font_family"] = resolved
+    document = _hook_title_ass_document(lines, width, height, duration, _hook_title_top(width, height, branding), drawn)
     ass_path = _safe_subtitle_path(out_path, ".hook.ass")
     with open(ass_path, "w", encoding="utf-8-sig", newline="\n") as handle:
         handle.write(document)
@@ -704,7 +726,10 @@ def crop_clip_local(
     title_filter = None
     if title_path:
         subtitle_paths.append(title_path)
-        title_font = find_caption_font_file("DejaVu Sans") or find_caption_font_file(caption_font_family)
+        title_family = str((branding or {}).get("title_font_family") or "DejaVu Sans")
+        title_font = find_caption_font_file(title_family) or find_caption_font_file("DejaVu Sans") or find_caption_font_file(caption_font_family)
+        if title_font is None:
+            raise ValueError(f"The title font '{title_family}' is not installed.")
         title_filter = (
             f"subtitles='{_ffmpeg_escape_path(title_path)}':"
             f"fontsdir='{_ffmpeg_escape_path(str(title_font.parent))}'"

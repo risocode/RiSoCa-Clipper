@@ -47,6 +47,7 @@ from .local.clipper import (
 from .upload_metadata import build_upload_metadata
 from .youtube_schedule import (
     assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state,
+    repair_stale_publish_times,
     exchange_authorization_code, parse_youtube_copy, upload_scheduled_video, youtube_copy_prompt,
 )
 from .r2_storage import presigned_download_url, upload_clip, upload_enabled
@@ -111,6 +112,14 @@ def _absolute_output_path(value) -> Path:
         ) from exc
 
 
+def _require_title_font(branding: dict) -> None:
+    family = str(branding.get("branding_title_font_family") or "")
+    if family not in CAPTION_FONT_CHOICES or not find_caption_font_file(family):
+        raise ValueError(f"The title font '{family}' is not installed. Choose a font shown under On-video title.")
+    if branding.get("branding_title_font_style") not in CAPTION_FONT_STYLES:
+        raise ValueError("Choose Regular, Bold, Italic, or Bold Italic for the on-video title.")
+
+
 def _fallback_caption_font() -> str:
     available = available_caption_fonts()
     for family in ("DejaVu Sans", "Arial", "Roboto", "Lato", "Noto Sans", "Liberation Sans", "Ubuntu"):
@@ -146,6 +155,8 @@ def _load_render_settings() -> dict:
         settings.update(DEFAULT_RENDER_SETTINGS)
     if settings.get("caption_font_family") not in available_caption_fonts():
         settings["caption_font_family"] = _fallback_caption_font()
+    if settings.get("branding_title_font_family") not in available_caption_fonts():
+        settings["branding_title_font_family"] = _fallback_caption_font()
     settings["captions"] = bool(settings.get("captions", True))
     branding = normalize_branding_settings(settings)
     settings.update(branding)
@@ -486,29 +497,11 @@ def _xai_catalog(force: bool = False) -> tuple[list, str]:
         return list(names), error
 
 
-def _local_vision_model() -> str:
-    machine = "desktop" if local_standalone_mode() else "runpod"
-    status = _ollama_status(machine)
-    for item in status.get("model_inventory") or []:
-        if item.get("vision") and item.get("name"):
-            return str(item["name"])
-    for name in status.get("models") or []:
-        lowered = str(name).casefold()
-        if "vl" in lowered or "vision" in lowered:
-            return str(name)
-    return ""
-
-
 def _xai_work_plan(mode: str, manual_model: str = "") -> dict:
     names, error = _xai_catalog(force=False)
     if error or not names:
         raise ValueError(error or "Grok did not return a model list.")
-    plan = route_grok_models(names, mode, manual_model)
-    vision = _local_vision_model()
-    if vision:
-        plan["vision_model"] = vision
-        plan["summary"] += f" Frames use {vision}."
-    return plan
+    return route_grok_models(names, mode, manual_model)
 
 
 def _provider_status() -> dict:
@@ -575,9 +568,19 @@ def _provider_status() -> dict:
 
 
 def _job_vision_function(options: dict):
-    """Frame description stays on the job's machine, or RunPod for a cloud text job."""
-    configured = selected_vision_model(OLLAMA_VISION_MODEL)
+    """Frame description stays on the job's machine, or Grok when that provider is selected."""
     provider = str((options or {}).get("provider") or "ollama").strip().lower()
+    if provider == "xai":
+        chosen = str((options or {}).get("vision_model") or (options or {}).get("model") or "").strip()
+        if not chosen:
+            return None
+        from .local.llm import call_xai_vision
+        def inspect(prompt, images, _model=chosen):
+            return call_xai_vision(prompt, images, model=_model)
+        inspect.cache_key = f"xai:{chosen}"
+        inspect.model_label = chosen
+        return inspect
+    configured = selected_vision_model(OLLAMA_VISION_MODEL)
     machine = "runpod" if provider != "ollama" else str((options or {}).get("machine") or "runpod")
     selected_model = str((options or {}).get("model") or "") if provider == "ollama" else ""
     if not configured and not selected_model:
@@ -1255,6 +1258,7 @@ def _youtube_queue() -> dict:
         pending = [clip.setdefault("upload_metadata", {}) for clip in shorts if not (clip.get("upload_metadata") or {}).get("publish_at")]
         if pending:
             assign_hourly_schedule(pending)
+        repaired = repair_stale_publish_times([clip.setdefault("upload_metadata", {}) for clip in shorts])
         shortened = False
         for clip in shorts:
             metadata = clip.setdefault("upload_metadata", {})
@@ -1265,7 +1269,7 @@ def _youtube_queue() -> dict:
                 clip["title"] = short
                 clip["hook_title"] = short
                 shortened = True
-        if pending or shortened:
+        if pending or shortened or repaired:
             try:
                 _persist_upload_package(job)
             except (OSError, ValueError):
@@ -1761,6 +1765,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             branding_body = {key: body.get(key, RENDER_SETTINGS.get(key)) for key in BRANDING_SETTING_KEYS}
             branding = normalize_branding_settings(branding_body)
+            _require_title_font(branding)
             assets = discover_branding_assets()
             for kind, version_key in (
                 ("top_logo", "branding_top_logo_version"),
@@ -1976,7 +1981,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not description or len(description) > 5000:
                     raise ValueError(f"Clip {index + 1} description must be 1-5000 characters.")
                 if when <= now + timedelta(minutes=2):
-                    raise ValueError(f"Clip {index + 1} must publish at least a few minutes from now.")
+                    saved = metadata.get("publish_at") or ""
+                    saved_when = None
+                    try:
+                        saved_when = datetime.fromisoformat(str(saved))
+                        if saved_when.tzinfo is None:
+                            saved_when = saved_when.replace(tzinfo=now.tzinfo)
+                    except ValueError:
+                        saved_when = None
+                    if not (saved_when and saved_when > now + timedelta(minutes=2)):
+                        repair_stale_publish_times([
+                            clip_item.setdefault("upload_metadata", {})
+                            for clip_item in shorts
+                        ], now)
+                        saved_when = None
+                        try:
+                            saved_when = datetime.fromisoformat(str(metadata.get("publish_at") or ""))
+                            if saved_when and saved_when.tzinfo is None:
+                                saved_when = saved_when.replace(tzinfo=now.tzinfo)
+                        except ValueError:
+                            saved_when = None
+                    if not saved_when or saved_when <= now + timedelta(minutes=2):
+                        raise ValueError(f"Clip {index + 1} must publish at least a few minutes from now.")
+                    when = saved_when
                 metadata.update({
                     "title": title,
                     "description": description,
@@ -2405,6 +2432,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             branding = normalize_branding_settings({
                 key: body.get(key, RENDER_SETTINGS.get(key)) for key in BRANDING_SETTING_KEYS
             })
+            _require_title_font(branding)
             options = {"url": url, "num_clips": clips, "aspect_ratio": aspect,
                        "quality": quality, "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                        "provider": provider, "model": model, "framing": framing, "caption_position": caption_position,

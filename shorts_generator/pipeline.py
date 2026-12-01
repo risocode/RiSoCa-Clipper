@@ -411,7 +411,7 @@ def _run_local_in_workspace(
     from .local.clipper import crop_highlights_local, probe_video
     clip_floor = normalize_min_clip_seconds(min_clip_seconds)
     from .local.downloader import download_youtube_local
-    from .local.llm import call_local_llm, call_ollama_vision, probe_ollama
+    from .local.llm import call_local_llm, call_ollama_vision, call_xai_vision, probe_ollama
     from .local.transcriber import transcribe_local
     from .local.video_analysis import analyze_video_structure
     from .ollama_machines import cloud_fallback_machine, local_standalone_mode, resolve_machine, resolve_vision_model
@@ -456,42 +456,53 @@ def _run_local_in_workspace(
     text_base_url = machine_spec["base_url"] if machine_spec else ""
     if machine_spec and ollama_endpoint and str(ollama_endpoint).strip() not in {"", machine_spec["endpoint"]}:
         raise ValueError("The selected Ollama endpoint does not match the selected machine.")
-    if machine_spec:
-        vision_machine = machine_spec
-    elif local_standalone_mode():
-        vision_machine = resolve_machine("desktop")
-    else:
-        vision_machine = cloud_fallback_machine()
     vision_fn = None
     vision_warning = None
     requested_vision = str(vision_model or "").strip()
-    configured_vision = requested_vision or selected_vision_model(OLLAMA_VISION_MODEL)
-    selected_for_vision = "" if requested_vision else (model_name if machine_spec else "")
-    if vision_machine.get("available") is False:
-        vision_warning = (
-            vision_machine.get("unavailable_reason")
-            or f"Vision on {vision_machine['label']} is unavailable. "
-            "Frame description stayed off and was not sent to another machine."
-        )
-    elif configured_vision or selected_for_vision:
-        vision_probe = probe_ollama(vision_machine["base_url"])
-        if not vision_probe["reachable"]:
+    if provider_name == "xai":
+        grok_vision = requested_vision or model_name
+        if not grok_vision:
+            vision_warning = "Grok did not receive a model for frame inspection."
+        else:
+            def vision_fn(prompt, images, _model=grok_vision):
+                return call_xai_vision(prompt, images, model=_model)
+            vision_fn.cache_key = f"xai:{grok_vision}"
+            vision_fn.model_label = grok_vision
+    else:
+        if machine_spec:
+            vision_machine = machine_spec
+        elif local_standalone_mode():
+            vision_machine = resolve_machine("desktop")
+        else:
+            vision_machine = cloud_fallback_machine()
+        configured_vision = requested_vision or selected_vision_model(OLLAMA_VISION_MODEL)
+        selected_for_vision = "" if requested_vision else (model_name if machine_spec else "")
+        if vision_machine.get("available") is False:
             vision_warning = (
-                f"Vision on {vision_machine['label']} is offline. "
+                vision_machine.get("unavailable_reason")
+                or f"Vision on {vision_machine['label']} is unavailable. "
                 "Frame description stayed off and was not sent to another machine."
             )
-        else:
-            vision_model, vision_message = resolve_vision_model(
-                vision_machine["id"], selected_for_vision, configured_vision,
-                vision_probe["model_inventory"],
-            )
-            if not vision_model:
-                vision_warning = vision_message
+        elif configured_vision or selected_for_vision:
+            vision_probe = probe_ollama(vision_machine["base_url"])
+            if not vision_probe["reachable"]:
+                vision_warning = (
+                    f"Vision on {vision_machine['label']} is offline. "
+                    "Frame description stayed off and was not sent to another machine."
+                )
             else:
-                vision_url = vision_machine["base_url"]
-                def vision_fn(prompt, images, _model=vision_model, _url=vision_url):
-                    return call_ollama_vision(prompt, images, model=_model, base_url=_url)
-                vision_fn.cache_key = f"{vision_machine['id']}:{vision_model}"
+                vision_model, vision_message = resolve_vision_model(
+                    vision_machine["id"], selected_for_vision, configured_vision,
+                    vision_probe["model_inventory"],
+                )
+                if not vision_model:
+                    vision_warning = vision_message
+                else:
+                    vision_url = vision_machine["base_url"]
+                    def vision_fn(prompt, images, _model=vision_model, _url=vision_url):
+                        return call_ollama_vision(prompt, images, model=_model, base_url=_url)
+                    vision_fn.cache_key = f"{vision_machine['id']}:{vision_model}"
+                    vision_fn.model_label = vision_model
     video_analysis = analyze_video_structure(
         source_path, depth=analysis_depth,
         progress_callback=lambda p, m: emit("analyzing_video", p, m),

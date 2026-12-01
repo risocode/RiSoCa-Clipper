@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 from shorts_generator.upload_metadata import build_upload_metadata
 from shorts_generator.highlights import _format_hook_title
-from shorts_generator.youtube_schedule import assign_hourly_schedule, connection_status, parse_youtube_copy, youtube_insert_body
+from shorts_generator.youtube_schedule import (
+    assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, youtube_api_error, youtube_insert_body,
+)
 
 
 class YouTubeScheduleTests(unittest.TestCase):
@@ -34,6 +36,21 @@ class YouTubeScheduleTests(unittest.TestCase):
         self.assertEqual(times[1] - times[0], timedelta(hours=1))
         self.assertEqual(times[2] - times[1], timedelta(hours=1))
         self.assertTrue(all(item["publish_at_utc"].endswith("Z") for item in items))
+
+    def test_a_lineup_from_last_night_moves_forward_one_hour_from_now(self):
+        start = datetime(2026, 12, 1, 12, 42, tzinfo=timezone.utc)
+        old = (start - timedelta(hours=10)).isoformat()
+        items = [
+            {"title": "One", "publish_at": old, "youtube_status": "ready"},
+            {"title": "Two", "publish_at": old, "youtube_status": "ready"},
+            {"title": "Kept", "publish_at": old, "youtube_video_id": "abc123", "youtube_status": "scheduled"},
+        ]
+        self.assertTrue(repair_stale_publish_times(items, start))
+        times = [datetime.fromisoformat(item["publish_at"]) for item in items[:2]]
+        self.assertEqual(times[0], datetime(2026, 12, 1, 13, 42, tzinfo=timezone.utc))
+        self.assertEqual(times[1] - times[0], timedelta(hours=1))
+        self.assertEqual(items[2]["youtube_video_id"], "abc123")
+        self.assertFalse(repair_stale_publish_times(items, start))
 
     def test_upload_body_schedules_a_private_gaming_video(self):
         body = youtube_insert_body({
@@ -76,6 +93,13 @@ class YouTubeScheduleTests(unittest.TestCase):
         self.assertNotIn("#Shorts", improved["description"])
         self.assertNotIn("Shorts", improved["tags"])
         self.assertIn("Gaming", improved["tags"])
+
+    def test_an_upload_limit_names_the_channel_limit(self):
+        message = youtube_api_error(400, {
+            "error": {"message": "The user has exceeded the number of videos they may upload.", "errors": [{"reason": "uploadLimitExceeded"}]}
+        }, "open")
+        self.assertIn("upload limit", message)
+        self.assertNotIn("400", message)
 
     def test_connection_status_names_missing_settings_without_values(self):
         previous = {name: os.environ.pop(name, None) for name in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")}

@@ -63,11 +63,52 @@ def connection_status() -> Dict:
     }
 
 
-def assign_hourly_schedule(items: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
-    """Publish the first clip one hour from now, then one clip each hour."""
+def _moment(now: Optional[datetime] = None) -> datetime:
     moment = now.astimezone() if now and now.tzinfo else (now or datetime.now().astimezone())
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return moment
+
+
+def _publish_moment(value: str, now: datetime) -> Optional[datetime]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=now.tzinfo)
+    return when
+
+
+def repair_stale_publish_times(items: List[Dict], now: Optional[datetime] = None) -> bool:
+    """Move an elapsed lineup forward. The first open clip publishes one hour from now."""
+    moment = _moment(now)
+    pending = [
+        item for item in items
+        if not item.get("youtube_video_id") and item.get("youtube_status") not in {"scheduled", "uploading"}
+    ]
+    if not pending:
+        return False
+    earliest = None
+    for item in pending:
+        when = _publish_moment(item.get("publish_at") or "", moment)
+        if when is None:
+            earliest = None
+            break
+        if earliest is None or when < earliest:
+            earliest = when
+    if earliest and earliest > moment + timedelta(minutes=2):
+        return False
+    assign_hourly_schedule(pending, moment)
+    return True
+
+
+def assign_hourly_schedule(items: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
+    """Publish the first clip one hour from now, then one clip each hour."""
+    moment = _moment(now)
     first = (moment + timedelta(hours=1)).replace(second=0, microsecond=0)
     for index, item in enumerate(items):
         when = first + timedelta(hours=index)
@@ -252,6 +293,26 @@ def _access_token() -> str:
     return token
 
 
+def youtube_api_error(status_code: int, payload: object, stage: str) -> str:
+    """Turn a YouTube error body into a short message for the upload page."""
+    reason = ""
+    message = ""
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = str(error.get("message") or "").strip()
+            details = error.get("errors") or []
+            if details and isinstance(details[0], dict):
+                reason = str(details[0].get("reason") or "")
+    if reason == "uploadLimitExceeded":
+        return "YouTube has reached this channel's upload limit. This clip was not sent. Schedule the remaining clips after YouTube allows more uploads."
+    if message:
+        return message[:240]
+    if stage == "open":
+        return f"YouTube did not open the upload ({status_code})."
+    return f"YouTube did not accept the video ({status_code})."
+
+
 def upload_scheduled_video(path: Path, metadata: Dict) -> str:
     """Upload one private video and let YouTube publish it at the scheduled time."""
     import requests
@@ -271,7 +332,11 @@ def upload_scheduled_video(path: Path, metadata: Dict) -> str:
         timeout=60,
     )
     if started.status_code >= 400:
-        raise RuntimeError(f"YouTube did not open the upload ({started.status_code}).")
+        try:
+            started_payload = started.json()
+        except ValueError:
+            started_payload = {}
+        raise RuntimeError(youtube_api_error(started.status_code, started_payload, "open"))
     location = started.headers.get("Location")
     if not location:
         raise RuntimeError("YouTube did not return an upload address.")
@@ -287,10 +352,5 @@ def upload_scheduled_video(path: Path, metadata: Dict) -> str:
     except ValueError:
         payload = {}
     if uploaded.status_code >= 400 or not isinstance(payload, dict) or not payload.get("id"):
-        message = ""
-        if isinstance(payload, dict):
-            error = payload.get("error")
-            if isinstance(error, dict):
-                message = str(error.get("message") or "")[:240]
-        raise RuntimeError(message or f"YouTube did not accept the video ({uploaded.status_code}).")
+        raise RuntimeError(youtube_api_error(uploaded.status_code, payload, "accept"))
     return str(payload["id"])

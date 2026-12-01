@@ -94,6 +94,23 @@ class BrandingSelectionTests(unittest.TestCase):
         self.assertTrue(Path(choice["second_logo_path"]).is_file())
         self.assertNotEqual(choice["top_logo"], "gta6-logo.png")
 
+    def test_title_font_is_separate_from_caption_defaults(self):
+        settings = branding.normalize_branding_settings({
+            "branding_title_font_size": 70,
+            "branding_title_font_family": "Montserrat",
+            "branding_title_font_style": "regular",
+        })
+        self.assertEqual(settings["branding_title_font_size"], 70)
+        self.assertEqual(settings["branding_title_font_family"], "Montserrat")
+        self.assertEqual(settings["branding_title_font_style"], "regular")
+        choice = branding.select_clip_branding(settings, mode="new", rng=random.Random(1))
+        self.assertEqual(choice["title_font_size"], 70)
+        self.assertEqual(choice["title_font_family"], "Montserrat")
+        self.assertEqual(choice["title_font_style"], "regular")
+        broken = branding.normalize_branding_settings({"branding_title_font_style": "script", "branding_title_font_size": 9})
+        self.assertEqual(broken["branding_title_font_style"], "bold_italic")
+        self.assertEqual(broken["branding_title_font_size"], 28)
+
 
 if __name__ == "__main__":
     unittest.main()

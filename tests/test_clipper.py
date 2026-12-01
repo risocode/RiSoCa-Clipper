@@ -180,6 +180,16 @@ class HookTitleOverlayTests(unittest.TestCase):
         margin = int(styles[0].split(",")[21])
         self.assertEqual(margin, top)
         self.assertGreater(int(styles[1].split(",")[21]), margin)
+        styled = _hook_title_ass_document(
+            ["ONE SHORT HOOK"], 1080, 1920, 12.0, top,
+            {"title_font_size": 60, "title_font_family": "Montserrat", "title_font_style": "regular"},
+        )
+        style = next(line for line in styled.splitlines() if line.startswith("Style:"))
+        fields = style.split(",")
+        self.assertEqual(fields[1], "Montserrat")
+        self.assertEqual(fields[7], "0")
+        self.assertEqual(fields[8], "0")
+        self.assertGreater(int(fields[2]), 40)
 
     def test_follow_logo_is_centered_from_five_seconds_for_two_seconds(self):
         png = Path(__file__).resolve().parents[1] / "asssets" / "branding" / "bottom-follow" / "risoca-bottom-follow-for-more-v1.png"

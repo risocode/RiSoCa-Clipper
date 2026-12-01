@@ -131,17 +131,19 @@ def route_grok_models(models: Iterable, mode: str = "automatic", manual_model: s
         if manual not in names:
             raise ValueError(f"{manual or 'That model'} is not in the Grok model list.")
         highlight = manual
-        summary = f"Manual mode uses {highlight} for highlights and {copy} for titles."
+    vision = highlight
+    if selected_mode == "manual":
+        summary = f"Manual mode uses {highlight} for highlights and frames, and {copy} for titles."
     elif selected_mode == "quality":
-        summary = f"Quality mode uses {highlight} for highlights and titles."
+        summary = f"Quality mode uses {highlight} for highlights, titles, and frames."
     else:
         label = "Automatic" if selected_mode == "automatic" else "Balanced"
-        summary = f"{label} mode uses {highlight} for highlights and {copy} for titles."
+        summary = f"{label} mode uses {highlight} for highlights and frames, and {copy} for titles."
     return {
         "mode": selected_mode,
         "highlight_model": highlight,
         "copy_model": copy,
-        "vision_model": "",
+        "vision_model": vision,
         "summary": summary,
     }
 

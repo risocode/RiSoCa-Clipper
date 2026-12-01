@@ -31,6 +31,9 @@ DEFAULT_BRANDING_SETTINGS: Dict[str, Any] = {
     "branding_top_logo_opacity": 79,
     "branding_top_logo_margin": 4,
     "branding_title_margin": 18,
+    "branding_title_font_size": 40,
+    "branding_title_font_family": "DejaVu Sans",
+    "branding_title_font_style": "bold_italic",
     "branding_second_logo": False,
     "branding_second_logo_width": 28,
     "branding_second_logo_opacity": 100,
@@ -191,6 +194,11 @@ def normalize_branding_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[st
     clamp("branding_top_logo_opacity", 20, 100)
     clamp("branding_top_logo_margin", 1, 18)
     clamp("branding_title_margin", 8, 42)
+    clamp("branding_title_font_size", 28, 84)
+    title_style = str(settings.get("branding_title_font_style") or "").strip()
+    settings["branding_title_font_style"] = title_style if title_style in {"regular", "bold", "italic", "bold_italic"} else "bold_italic"
+    title_family = " ".join(str(settings.get("branding_title_font_family") or "").replace(",", " ").split())
+    settings["branding_title_font_family"] = title_family or "DejaVu Sans"
     clamp("branding_second_logo_width", 16, 70)
     clamp("branding_second_logo_opacity", 20, 100)
     clamp("branding_second_logo_margin", 1, 18)
@@ -211,6 +219,9 @@ def public_branding_meta(selection: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "top_logo_opacity": selection.get("top_logo_opacity"),
         "top_logo_margin": selection.get("top_logo_margin"),
         "title_margin": selection.get("title_margin"),
+        "title_font_size": selection.get("title_font_size"),
+        "title_font_family": selection.get("title_font_family"),
+        "title_font_style": selection.get("title_font_style"),
         "second_logo": selection.get("second_logo"),
         "second_logo_enabled": bool(selection.get("second_logo_enabled", False)),
         "second_logo_width": selection.get("second_logo_width"),
@@ -292,6 +303,9 @@ def select_clip_branding(
         "top_logo_opacity": cfg["branding_top_logo_opacity"],
         "top_logo_margin": cfg["branding_top_logo_margin"],
         "title_margin": cfg["branding_title_margin"],
+        "title_font_size": cfg["branding_title_font_size"],
+        "title_font_family": cfg["branding_title_font_family"],
+        "title_font_style": cfg["branding_title_font_style"],
         "second_logo_enabled": bool(second_enabled and second_asset),
         "second_logo": second_asset["filename"] if second_asset else None,
         "second_logo_path": second_asset["path"] if second_asset else None,
