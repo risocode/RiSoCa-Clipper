@@ -496,6 +496,32 @@ def _crop_dimensions(width: int, height: int, aspect_ratio: str) -> tuple[int, i
     return max(2, crop_w - crop_w % 2), max(2, crop_h - crop_h % 2)
 
 
+def measure_loudness(path: str) -> Optional[float]:
+    """Read the integrated loudness of a rendered clip, in LUFS."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not os.path.isfile(path):
+        return None
+    try:
+        completed = subprocess.run(
+            [ffmpeg, "-hide_banner", "-i", path, "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=180,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = f"{completed.stderr or ''}\n{completed.stdout or ''}"
+    start, end = text.rfind("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        measured = float(json.loads(text[start:end + 1]).get("input_i"))
+    except (ValueError, TypeError):
+        return None
+    if measured != measured or abs(measured) > 70:
+        return None
+    return round(measured, 1)
+
+
 def _run_ffmpeg(
     cmd: List[str], duration: float, *, cancel_event=None,
     progress_callback: Optional[Callable[[Optional[float], str], None]] = None,
@@ -881,6 +907,7 @@ def crop_highlights_local(
                 **highlight,
                 "clip_url": out_path,
                 "video_info": probe_video(out_path),
+                "loudness_lufs": measure_loudness(out_path),
                 "framing_info": {key: value for key, value in render_info.items() if key != "branding"},
                 "branding": public_branding_meta(branding),
             }

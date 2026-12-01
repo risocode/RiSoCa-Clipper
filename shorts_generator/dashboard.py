@@ -42,7 +42,7 @@ from .branding import (
 )
 from .local.clipper import (
     CAPTION_FONT_CHOICES, CAPTION_FONT_STYLES, available_caption_fonts,
-    crop_clip_local, find_caption_font_file, probe_video,
+    crop_clip_local, find_caption_font_file, measure_loudness, probe_video,
 )
 from .upload_metadata import build_upload_metadata
 from .youtube_schedule import (
@@ -92,11 +92,13 @@ PROVIDER_MODEL_CHOICES = {
 }
 LEGACY_OUTPUT_ROOT = (PROJECT_ROOT / "Output" / "Clips").resolve()
 RENDER_SETTINGS_PATH = AI_CONFIG_DIR / "dashboard-settings.json"
+CAPTION_PRESET_IDS = {"", "clean", "cinematic", "viral", "creator", "podcast", "contrast"}
 DEFAULT_RENDER_SETTINGS = {
     "output_dir": str(Path(CLIP_OUTPUT_DIR).resolve()),
     "framing": "full_blur", "caption_position": "bottom", "caption_highlight_color": "yellow",
     "caption_font_size": 50, "caption_font_family": "DejaVu Sans", "caption_font_style": "bold",
-    "caption_outline": 1, "caption_shadow": 2, "caption_margin": 23, "captions": True,
+    "caption_outline": 1, "caption_shadow": 2, "caption_margin": 23, "caption_preset": "",
+    "captions": True,
     **DEFAULT_BRANDING_SETTINGS,
 }
 BRANDING_SETTING_KEYS = tuple(DEFAULT_BRANDING_SETTINGS.keys())
@@ -118,6 +120,11 @@ def _require_title_font(branding: dict) -> None:
         raise ValueError(f"The title font '{family}' is not installed. Choose a font shown under On-video title.")
     if branding.get("branding_title_font_style") not in CAPTION_FONT_STYLES:
         raise ValueError("Choose Regular, Bold, Italic, or Bold Italic for the on-video title.")
+
+
+def _caption_preset(value) -> str:
+    preset = str(value or "").strip().lower()
+    return preset if preset in CAPTION_PRESET_IDS else ""
 
 
 def _fallback_caption_font() -> str:
@@ -153,6 +160,7 @@ def _load_render_settings() -> dict:
         settings["caption_margin"] = max(8, min(48, int(settings.get("caption_margin", 23))))
     except (TypeError, ValueError):
         settings.update(DEFAULT_RENDER_SETTINGS)
+    settings["caption_preset"] = _caption_preset(settings.get("caption_preset"))
     if settings.get("caption_font_family") not in available_caption_fonts():
         settings["caption_font_family"] = _fallback_caption_font()
     if settings.get("branding_title_font_family") not in available_caption_fonts():
@@ -167,7 +175,8 @@ RENDER_SETTINGS = _load_render_settings()
 OUTPUT_ROOT = Path(RENDER_SETTINGS["output_dir"]).resolve()
 RENDER_SETTING_KEYS = (
     "framing", "caption_position", "caption_highlight_color", "caption_font_size",
-    "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "caption_margin", "captions",
+    "caption_font_family", "caption_font_style", "caption_outline", "caption_shadow", "caption_margin",
+    "caption_preset", "captions",
     *BRANDING_SETTING_KEYS,
 )
 
@@ -263,6 +272,24 @@ def recover_unfinished_job(path: Path | None = None) -> dict | None:
     JOBS[str(data["id"])] = data
     _write_job_recovery(data, target)
     return data
+
+
+def prepare_resume(job: dict) -> str:
+    """Queue the same job again. Cached source, transcript, and highlights are reused."""
+    if str(job.get("status") or "") not in {"interrupted", "failed"}:
+        raise ValueError("Resume is available after a job stops before it finishes.")
+    stopped = str(job.get("stage") or "").replace("_", " ").strip()
+    job["status"] = "queued"
+    job["stage"] = "queued"
+    job["error"] = None
+    job["progress"] = None
+    job["finished_at"] = None
+    where = f"after {stopped}" if stopped and stopped not in {"interrupted", "failed", "queued"} else "from the last saved stage"
+    job["message"] = (
+        f"Resuming {where}. Saved source, transcript, and highlight research are reused, "
+        "and a clip that already finished is not rendered again."
+    )
+    return job["message"]
 
 
 def _record_ai_trace(job: dict, phase: str, text: str) -> None:
@@ -671,6 +698,7 @@ def _clip_records(job: dict) -> list[dict]:
             "viewer_engagement": clip.get("viewer_engagement", ""),
             "hook": clip.get("hook", clip.get("hook_sentence", "")),
             "main_event": clip.get("main_event", ""), "payoff": clip.get("payoff", ""),
+            "loudness_lufs": clip.get("loudness_lufs"),
             "framing_info": clip.get("framing_info", {}),
             "branding": public_branding_meta(clip.get("branding")),
             "evidence": clip.get("source_evidence", clip.get("evidence", [])),
@@ -1645,7 +1673,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._start_job()
             return
         match = re.fullmatch(
-            r"/api/jobs/([0-9a-f]{32})/(cancel|retry|continue-local|open-folder|upload-metadata|edit-clip|render-candidate)", route
+            r"/api/jobs/([0-9a-f]{32})/(cancel|retry|resume|continue-local|open-folder|upload-metadata|edit-clip|render-candidate)", route
         )
         if not match:
             self._json(404, {"error": "Not found."})
@@ -1672,6 +1700,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._render_candidate(job)
         elif action == "retry":
             self._create_job(job["options"])
+        elif action == "resume":
+            self._resume_job(job)
         elif action == "continue-local":
             options = dict(job["options"])
             options["provider"] = "ollama"
@@ -1793,6 +1823,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "caption_outline": bounded_int("caption_outline", 1, 1, 8),
                 "caption_shadow": bounded_int("caption_shadow", 2, 0, 6),
                 "caption_margin": bounded_int("caption_margin", 23, 8, 48),
+                "caption_preset": _caption_preset(body.get("caption_preset", RENDER_SETTINGS.get("caption_preset"))),
                 "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                 **branding,
             }
@@ -2189,6 +2220,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             updated = {**clip, "start_time": start, "end_time": end,
                        "duration": round(end - start, 2), "clip_url": str(new_path),
                        "video_info": probe_video(str(new_path)),
+                       "loudness_lufs": measure_loudness(str(new_path)),
                        "branding": public_branding_meta(branding),
                        "title": hook_title, "hook_title": hook_title,
                        "upload_metadata": metadata}
@@ -2447,6 +2479,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
                        "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 23))),
+                       "caption_preset": _caption_preset(body.get("caption_preset", RENDER_SETTINGS.get("caption_preset"))),
                        "output_dir": str(_absolute_output_path(body.get("output_dir", OUTPUT_ROOT))),
                        **branding}
             if spec is not None:
@@ -2457,6 +2490,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except Exception as exc:
             self._json(400, {"error": str(exc)[:600]})
+
+    def _resume_job(self, job: dict) -> None:
+        global ACTIVE_JOB
+        try:
+            message = prepare_resume(job)
+        except ValueError as exc:
+            self._json(409, {"error": str(exc)})
+            return
+        with LOCK:
+            if ACTIVE_JOB and ACTIVE_JOB != job.get("id"):
+                self._json(409, {"error": "A job is already running. Wait for it to finish or stop it first."})
+                return
+            job["cancel_event"] = threading.Event()
+            job["message"] = message
+            job["updated_at"] = time.time()
+            ACTIVE_JOB = job["id"]
+            threading.Thread(target=_run_job, args=(job,), name=f"clipper-resume-{str(job['id'])[:8]}", daemon=True).start()
+        _write_job_recovery(job)
+        self._json(202, {"job": _public_job(job)})
 
     def _create_job(self, options: dict):
         global ACTIVE_JOB

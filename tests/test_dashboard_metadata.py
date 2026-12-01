@@ -39,7 +39,52 @@ class DashboardMetadataTests(unittest.TestCase):
             self.assertFalse(options["captions"])
             self.assertEqual(options["provider"], "ollama")
             self.assertEqual(options["aspect_ratio"], "9:16")
+            dashboard.RENDER_SETTINGS.update({
+                "caption_preset": "viral",
+                "branding_title_font_family": "Impact",
+                "branding_title_font_style": "bold",
+                "branding_title_font_size": 52,
+            })
+            updated = dashboard._options_with_current_render_settings(old_job_options)
+            self.assertEqual(updated["provider"], "ollama")
+            self.assertEqual(updated["aspect_ratio"], "9:16")
+            self.assertEqual(updated["caption_preset"], "viral")
+            self.assertEqual(updated["branding_title_font_family"], "Impact")
+            self.assertEqual(updated["branding_title_font_style"], "bold")
+            self.assertEqual(updated["branding_title_font_size"], 52)
+            self.assertEqual(updated["caption_font_family"], "Roboto")
+            self.assertEqual(dashboard._caption_preset("not-a-preset"), "")
         finally:
+            dashboard.RENDER_SETTINGS.clear()
+            dashboard.RENDER_SETTINGS.update(original)
+
+    def test_caption_preset_and_title_font_reload_from_saved_settings(self):
+        original_path = dashboard.RENDER_SETTINGS_PATH
+        original = dict(dashboard.RENDER_SETTINGS)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                from shorts_generator.local.clipper import available_caption_fonts
+                family = available_caption_fonts()[0]
+                path = Path(folder) / "dashboard-settings.json"
+                saved = dict(original)
+                saved.update({
+                    "caption_preset": "viral",
+                    "caption_font_family": family,
+                    "branding_title_font_family": family,
+                    "branding_title_font_style": "bold_italic",
+                    "branding_title_font_size": 40,
+                    "caption_font_size": original.get("caption_font_size") or 50,
+                })
+                path.write_text(json.dumps(saved), encoding="utf-8")
+                dashboard.RENDER_SETTINGS_PATH = path
+                loaded = dashboard._load_render_settings()
+            self.assertEqual(loaded["caption_preset"], "viral")
+            self.assertEqual(loaded["branding_title_font_style"], "bold_italic")
+            self.assertEqual(loaded["branding_title_font_size"], 40)
+            self.assertEqual(loaded["caption_font_size"], saved["caption_font_size"])
+            self.assertEqual(loaded["branding_title_font_family"], saved["branding_title_font_family"])
+        finally:
+            dashboard.RENDER_SETTINGS_PATH = original_path
             dashboard.RENDER_SETTINGS.clear()
             dashboard.RENDER_SETTINGS.update(original)
 
