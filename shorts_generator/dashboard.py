@@ -1022,6 +1022,141 @@ def _restore_history_job(job_id: str) -> dict | None:
         return None
 
 
+def _set_caption_repair(job: dict, *, running: bool, progress: float, message: str, error: str = "") -> None:
+    with LOCK:
+        job["caption_repair"] = {
+            "running": running,
+            "progress": max(0, min(100, round(progress, 1))),
+            "message": _redact_secrets(message)[:240],
+            "error": _redact_secrets(error)[:300],
+        }
+        job["updated_at"] = time.time()
+
+
+def rerender_chapter_spoken_captions(job: dict, *, transcribe=None, crop=None, progress=None) -> dict:
+    """Transcribe the cached source once and redraw each chapter short with those words.
+
+    Chapter start, end, title, and saved upload details stay as they are.
+    """
+    from .youtube_chapters import CAPTION_MISSING_NOTE
+
+    if job.get("status") != "complete":
+        raise ValueError("Spoken captions can be added after the chapter shorts finish.")
+    options = job.get("options") or {}
+    if options.get("clip_source") != "youtube_chapters":
+        raise ValueError("Spoken captions are added for YouTube chapter shorts.")
+    if not options.get("captions", True):
+        raise ValueError("Turn captions on before adding spoken captions.")
+    result = job.get("result") or {}
+    shorts = result.get("shorts") or []
+    if not shorts:
+        raise ValueError("This job has no chapter shorts to update.")
+    source_path = Path(result.get("source_path") or "").resolve()
+    folder = Path(job.get("output_folder") or "").resolve()
+    output_root = _output_root_for_job(job)
+    if not source_path.is_file() or not folder.is_relative_to(output_root) or not folder.is_dir():
+        raise ValueError("The cached source or this clip's output folder is unavailable.")
+    report = progress or (lambda _percent, _message: None)
+    report(0, "Transcribing the spoken words")
+    if transcribe is None:
+        from .local.transcriber import transcribe_local
+
+        def _transcribe_progress(percent, message):
+            report((percent or 0) * 0.4, message or "Transcribing the spoken words")
+
+        transcript = transcribe_local(
+            str(source_path), cache_dir=str(source_path.parent),
+            progress_callback=_transcribe_progress,
+        )
+    else:
+        transcript = transcribe(str(source_path), cache_dir=str(source_path.parent))
+    segments = list((transcript or {}).get("segments") or [])
+    duration = float((transcript or {}).get("duration") or 0)
+    result["transcript"] = {"segments": segments, "duration": duration}
+    if not segments:
+        return {"added": False, "message": CAPTION_MISSING_NOTE, "count": 0}
+    source_duration = float(probe_video(str(source_path)).get("duration") or 0)
+    render_options = _options_with_current_render_settings(options)
+    crop_fn = crop or crop_clip_local
+    updated = 0
+    for index, clip in enumerate(shorts, start=1):
+        start = float(clip.get("start_time") or 0)
+        end = float(clip.get("end_time") or 0)
+        if end <= start or (source_duration and end > source_duration + 0.05):
+            raise ValueError("A chapter cut no longer fits inside the source video.")
+        previous_path = Path(clip.get("clip_url") or "").resolve()
+        if not previous_path.is_file() or not previous_path.is_relative_to(folder):
+            raise ValueError("A chapter short is no longer in its output folder.")
+        report(40 + ((index - 1) / max(1, len(shorts))) * 60, f"Chapter {index} of {len(shorts)}")
+        hook_title = " ".join(str(clip.get("hook_title") or clip.get("title") or "").split())
+        if not hook_title:
+            raise ValueError("A chapter short is missing its title.")
+        new_path = folder / f"{previous_path.stem}_spoken_{uuid.uuid4().hex[:6]}.mp4"
+        branding = select_clip_branding(
+            _branding_settings_from(render_options),
+            previous=clip.get("branding"),
+            mode="retain",
+        )
+        crop_fn(
+            str(source_path), start, end, render_options.get("aspect_ratio", "9:16"), str(new_path),
+            transcript_segments=segments, captions=True,
+            framing=render_options.get("framing", "full_blur"),
+            caption_position=render_options.get("caption_position", "bottom"),
+            caption_highlight_color=render_options.get("caption_highlight_color", "yellow"),
+            caption_font_size=render_options.get("caption_font_size", 50),
+            caption_font_family=render_options.get("caption_font_family", "DejaVu Sans"),
+            caption_font_style=render_options.get("caption_font_style", "bold"),
+            caption_outline=render_options.get("caption_outline", 1),
+            caption_shadow=render_options.get("caption_shadow", 2),
+            caption_margin=render_options.get("caption_margin", 23),
+            branding_settings=_branding_settings_from(render_options),
+            branding_selection=branding,
+            branding_mode="retain",
+            hook_title=hook_title,
+        )
+        metadata = dict(clip.get("upload_metadata") or {})
+        description = str(clip.get("description") or "")
+        refreshed = {
+            **clip,
+            "start_time": start,
+            "end_time": end,
+            "duration": round(end - start, 2),
+            "clip_url": str(new_path),
+            "video_info": probe_video(str(new_path)),
+            "loudness_lufs": measure_loudness(str(new_path)),
+            "branding": public_branding_meta(branding),
+            "title": hook_title,
+            "hook_title": hook_title,
+            "description": "YouTube chapter" if description == CAPTION_MISSING_NOTE else description,
+            "upload_metadata": metadata,
+        }
+        srt = new_path.with_suffix(".srt")
+        ass = new_path.with_suffix(".ass")
+        refreshed["captions_path"] = str(srt) if srt.is_file() else None
+        refreshed["styled_captions_path"] = str(ass) if ass.is_file() else None
+        if not refreshed["captions_path"]:
+            raise RuntimeError("The spoken transcript did not produce captions for a chapter.")
+        if upload_enabled() and not _copy_clip_to_r2(job, refreshed, index):
+            job["metadata_error"] = "The captioned clip is saved locally, but its Cloudflare copy could not be updated."
+        shorts[index - 1] = refreshed
+        updated += 1
+    report(100, "Spoken captions added")
+    return {"added": True, "message": "Spoken captions added", "count": updated}
+
+
+def _chapter_caption_worker(job: dict) -> None:
+    try:
+        outcome = rerender_chapter_spoken_captions(
+            job, progress=lambda percent, message: _set_caption_repair(job, running=True, progress=percent, message=message),
+        )
+        with LOCK:
+            job["message"] = outcome["message"]
+        _set_caption_repair(job, running=False, progress=100 if outcome["added"] else 0, message=outcome["message"])
+        _persist_history_safely(job)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _set_caption_repair(job, running=False, progress=0, message="Spoken captions were not added", error=str(exc))
+
+
 def _persist_history_safely(job: dict) -> None:
     try:
         _persist_history_job(job)
@@ -1112,6 +1247,7 @@ def _public_job(job: dict) -> dict:
         "candidates": candidates,
         "options": {k: v for k, v in job["options"].items() if k != "url"},
         "ai_trace": dict(job.get("ai_trace") or {}),
+        "caption_repair": dict(job.get("caption_repair") or {}),
     }
 
 
@@ -1152,9 +1288,12 @@ def _run_job(job: dict) -> None:
             activity_callback=lambda phase, text: _record_ai_trace(job, phase, text),
             vision_model=job["options"].get("vision_model") or None,
             min_clip_seconds=job["options"].get("min_clip_seconds"),
+            clip_source=job["options"].get("clip_source") or "highlights",
         )
         if job["cancel_event"].is_set():
             raise RuntimeError("Job cancelled by user.")
+        if job["options"].get("clip_source") == "youtube_chapters" and result.get("chapter_count"):
+            job["options"]["num_clips"] = int(result["chapter_count"])
         successful = [clip for clip in result.get("shorts", []) if clip.get("clip_url") and os.path.isfile(clip["clip_url"])]
         if not successful:
             errors = [clip.get("error", "Unknown render error") for clip in result.get("shorts", [])]
@@ -1673,7 +1812,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._start_job()
             return
         match = re.fullmatch(
-            r"/api/jobs/([0-9a-f]{32})/(cancel|retry|resume|continue-local|open-folder|upload-metadata|edit-clip|render-candidate)", route
+            r"/api/jobs/([0-9a-f]{32})/(cancel|retry|resume|continue-local|open-folder|upload-metadata|edit-clip|render-candidate|chapter-captions)", route
         )
         if not match:
             self._json(404, {"error": "Not found."})
@@ -1696,6 +1835,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._save_upload_metadata(job)
         elif action == "edit-clip":
             self._edit_clip_timing(job)
+        elif action == "chapter-captions":
+            self._start_chapter_captions(job)
         elif action == "render-candidate":
             self._render_candidate(job)
         elif action == "retry":
@@ -1874,8 +2015,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         inventory = [{"name": name, "vision": "vl" in name.casefold() or "vision" in name.casefold()} for name in models]
         return route_models(inventory, "automatic")["copy_model"]
 
-    def _youtube_transcript(self, clip: dict) -> str:
+    def _youtube_transcript(self, clip: dict, segments=None) -> str:
+        from .youtube_chapters import CAPTION_MISSING_NOTE, chapter_spoken_lines
+
         parts = []
+        for line in chapter_spoken_lines(segments or [], clip.get("start_time") or 0, clip.get("end_time") or 0):
+            if line not in parts:
+                parts.append(line)
         for item in clip.get("source_evidence") or clip.get("evidence") or []:
             if isinstance(item, dict):
                 text = str(item.get("text") or item.get("quote") or "").strip()
@@ -1885,8 +2031,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 parts.append(text)
         for key in ("hook", "hook_sentence", "description", "main_event", "payoff"):
             text = " ".join(str(clip.get(key) or "").split())
-            if text and text not in parts:
-                parts.append(text)
+            if not text or text == CAPTION_MISSING_NOTE or text in parts:
+                continue
+            parts.append(text)
         return "\n".join(parts)[:2500]
 
     def _improve_youtube_copy(self) -> None:
@@ -1916,7 +2063,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "description": current_description,
             "youtube_format": metadata.get("youtube_format") or "short",
             "duration": clip.get("video_info", {}).get("duration") or "",
-            "transcript": self._youtube_transcript(clip),
+            "transcript": self._youtube_transcript(clip, (job.get("result") or {}).get("transcript", {}).get("segments", [])),
         })
         job_options = job.get("options") or {}
         grok_copy = str(job_options.get("copy_model") or "").strip() if job_options.get("provider") == "xai" else ""
@@ -2150,6 +2297,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "upload_package": str(package_path)})
         except (ValueError, TypeError, OSError, json.JSONDecodeError) as exc:
             self._json(400, {"error": str(exc)[:500]})
+
+    def _start_chapter_captions(self, job: dict):
+        if job.get("status") != "complete":
+            self._json(409, {"error": "Spoken captions can be added after the chapter shorts finish."})
+            return
+        if (job.get("options") or {}).get("clip_source") != "youtube_chapters":
+            self._json(400, {"error": "Spoken captions are added for YouTube chapter shorts."})
+            return
+        with LOCK:
+            if ACTIVE_JOB:
+                self._json(409, {"error": "Wait for the running job to finish before adding spoken captions."})
+                return
+            if (job.get("caption_repair") or {}).get("running"):
+                self._json(409, {"error": "Spoken captions are already being added."})
+                return
+            job["caption_repair"] = {
+                "running": True, "progress": 0, "message": "Reading the spoken words", "error": "",
+            }
+        threading.Thread(target=_chapter_caption_worker, args=(job,), daemon=True).start()
+        self._json(202, {"job": _public_job(job)})
 
     def _edit_clip_timing(self, job: dict):
         created = []
@@ -2420,6 +2587,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             quality = str(body.get("quality", "2160"))
             if quality not in {"480", "720", "1080", "1440", "2160"}:
                 raise ValueError("Choose 480p, 720p, 1080p, 1440p, or up to 4K source quality.")
+            from .youtube_chapters import normalize_clip_source
+            clip_source = normalize_clip_source(body.get("clip_source"))
             provider, machine = parse_provider_choice(
                 body.get("provider", LLM_PROVIDER or "ollama"), body.get("machine"),
             )
@@ -2428,7 +2597,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if provider == "ollama":
                 spec = resolve_machine(machine)
                 default_model = selected_text_model(OLLAMA_MODEL) if spec["id"] == "runpod" else ""
-            elif provider == "xai":
+            elif provider == "xai" and clip_source != "youtube_chapters":
                 spec = None
                 xai_names, xai_error = _xai_catalog(force=False)
                 default_model = XAI_MODEL if XAI_MODEL in xai_names else (xai_names[0] if xai_names else "")
@@ -2436,12 +2605,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 spec = None
                 default_model = "gemini-3.5-flash-lite" if provider == "gemini" else OPENAI_MODEL
             model = str(body.get("model") or default_model).strip()
-            if provider == "xai" and (xai_error or model not in xai_names):
-                raise ValueError(xai_error or "Choose a Grok model from the list.")
-            if provider not in {"ollama", "xai"} and model not in PROVIDER_MODEL_CHOICES[provider]:
-                raise ValueError(f"Choose a supported model for {provider}.")
-            if provider == "ollama" and not model:
-                raise ValueError(f"Choose a text model installed on {spec['label']}.")
+            if clip_source != "youtube_chapters":
+                if provider == "xai" and (xai_error or model not in xai_names):
+                    raise ValueError(xai_error or "Choose a Grok model from the list.")
+                if provider not in {"ollama", "xai"} and model not in PROVIDER_MODEL_CHOICES[provider]:
+                    raise ValueError(f"Choose a supported model for {provider}.")
+                if provider == "ollama" and not model:
+                    raise ValueError(f"Choose a text model installed on {spec['label']}.")
             ai_mode = str(body.get("ai_mode") or "manual").strip().lower()
             min_clip_seconds = normalize_min_clip_seconds(body.get("min_clip_seconds", MIN_CLIP_SECONDS))
             analysis_depth = str(body.get("analysis_depth", "deep")).lower()
@@ -2475,7 +2645,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                        "quality": quality, "captions": bool(body.get("captions", RENDER_SETTINGS["captions"])),
                        "provider": provider, "model": model, "framing": framing, "caption_position": caption_position,
                        "caption_highlight_color": caption_highlight_color, "analysis_depth": analysis_depth,
-                       "ai_mode": ai_mode, "min_clip_seconds": min_clip_seconds,
+                       "ai_mode": ai_mode, "clip_source": clip_source, "min_clip_seconds": min_clip_seconds,
                        "caption_font_size": font_size, "caption_font_family": font_family,
                        "caption_font_style": font_style, "caption_outline": outline, "caption_shadow": shadow,
                        "caption_margin": int(body.get("caption_margin", RENDER_SETTINGS.get("caption_margin", 23))),
@@ -2502,6 +2672,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if ACTIVE_JOB and ACTIVE_JOB != job.get("id"):
                 self._json(409, {"error": "A job is already running. Wait for it to finish or stop it first."})
                 return
+            if any((item.get("caption_repair") or {}).get("running") for item in JOBS.values()):
+                self._json(409, {"error": "Wait for spoken captions to finish before starting another job."})
+                return
             job["cancel_event"] = threading.Event()
             job["message"] = message
             job["updated_at"] = time.time()
@@ -2522,7 +2695,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         provider, machine = parse_provider_choice(options.get("provider", "ollama"), options.get("machine"))
         options["provider"] = provider
-        if provider == "ollama":
+        if options.get("clip_source") == "youtube_chapters":
+            options["ai_plan"] = "Each YouTube chapter becomes one short. The clip count on this form is not used."
+        elif provider == "ollama":
             spec = resolve_machine(machine)
             options["machine"] = spec["id"]
             options["endpoint"] = spec["endpoint"]
@@ -2567,6 +2742,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         with LOCK:
             if ACTIVE_JOB:
                 self._json(409, {"error": "A job is already running. Wait for it to finish or stop it first."})
+                return
+            if any((item.get("caption_repair") or {}).get("running") for item in JOBS.values()):
+                self._json(409, {"error": "Wait for spoken captions to finish before starting another job."})
                 return
             job_id = uuid.uuid4().hex
             job = {"id": job_id, "options": options, "status": "queued", "stage": "queued",

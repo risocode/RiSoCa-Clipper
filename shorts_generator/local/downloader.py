@@ -199,6 +199,12 @@ def download_youtube_local(
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Download cancelled by user.")
         info = ydl.extract_info(video_url, download=True)
+        if video_id:
+            try:
+                from ..youtube_chapters import chapters_from_info, marker_path, save_markers
+                save_markers(marker_path(out_dir, video_id), chapters_from_info(info or {}), None)
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"[download/local] could not save YouTube chapters: {exc}", flush=True)
         path = ydl.prepare_filename(info)
         # merge_output_format may rename the extension after merge
         if not os.path.exists(path):

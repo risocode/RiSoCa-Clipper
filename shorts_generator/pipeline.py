@@ -65,6 +65,7 @@ def _run_local(
     activity_callback=None,
     vision_model: Optional[str] = None,
     min_clip_seconds: Optional[int] = None,
+    clip_source: str = "highlights",
 ) -> Dict:
     root = Path(output_root or CLIP_OUTPUT_DIR).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -89,6 +90,7 @@ def _run_local(
             activity_callback=activity_callback,
             vision_model=vision_model,
             min_clip_seconds=min_clip_seconds,
+            clip_source=clip_source,
         )
     finally:
         # This directory was created for this exact run inside AI/Temp. Final clips have already been
@@ -375,6 +377,95 @@ def _write_titles_with_copy_model(highlights, model, provider, cancel_event, emi
         emit("finding_highlights", None, f"Titles stayed with the highlight model. {str(exc)[:180]}")
 
 
+def _render_youtube_chapters(
+    youtube_url: str, source_path: str, cache_dir: Path, work_dir: Path, output_root: Path,
+    aspect_ratio: str, captions: bool, framing: str,
+    caption_position: str, caption_highlight_color: str, caption_font_size: int,
+    caption_font_family: str, caption_font_style: str, caption_outline: int,
+    caption_shadow: int, caption_margin: int, branding_settings: Optional[Dict],
+    cancel_event, emit,
+) -> Dict:
+    """Render every YouTube chapter. This path does not ask a highlight model."""
+    from .local.clipper import crop_highlights_local, probe_video
+    from .local.downloader import _extract_youtube_video_id
+    from .youtube_chapters import (
+        caption_segments, fetch_markers, highlights_from_chapters, load_markers,
+        marker_path, save_markers, usable_chapters,
+    )
+
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Job cancelled by user.")
+
+    video_id = _extract_youtube_video_id(youtube_url)
+    stored = load_markers(marker_path(cache_dir, video_id)) if video_id else None
+    if stored is None:
+        emit("downloading", None, "Reading YouTube chapters")
+        check_cancelled()
+        stored = fetch_markers(youtube_url)
+        if video_id:
+            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [])
+    duration = float(probe_video(source_path).get("duration") or 0)
+    chapters = usable_chapters(stored.get("chapters"), duration=duration or None)
+    if captions and stored.get("captions") is None:
+        check_cancelled()
+        emit("downloading", None, "Reading YouTube captions for the chapters")
+        refreshed = fetch_markers(youtube_url)
+        stored["captions"] = refreshed.get("captions") or []
+        if video_id:
+            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [])
+    cues = stored.get("captions") or []
+    spoken_segments = []
+    if captions and not cues:
+        check_cancelled()
+        emit("transcribing", 0.0, "Transcribing the spoken words for the chapters")
+        from .local.transcriber import transcribe_local
+        transcript = transcribe_local(
+            source_path, cache_dir=str(cache_dir),
+            progress_callback=lambda percent, message: emit("transcribing", percent, message or "Transcribing the spoken words"),
+            cancel_event=cancel_event,
+        )
+        spoken_segments = list(transcript.get("segments") or [])
+    burn_segments = caption_segments(cues) if cues else spoken_segments
+    burn_captions = bool(captions and burn_segments)
+    highlights = highlights_from_chapters(chapters, captions_missing=bool(captions) and not burn_segments)
+    check_cancelled()
+    emit("rendering", 0.0, f"Rendering {len(highlights)} YouTube chapters")
+    shorts = crop_highlights_local(
+        source_path, highlights, aspect_ratio=aspect_ratio,
+        transcript_segments=burn_segments if burn_captions else None,
+        captions=burn_captions, out_dir=str(work_dir), framing=framing,
+        caption_position=caption_position, caption_highlight_color=caption_highlight_color,
+        caption_font_size=caption_font_size, caption_font_family=caption_font_family,
+        caption_font_style=caption_font_style, caption_outline=caption_outline,
+        caption_shadow=caption_shadow, caption_margin=caption_margin,
+        cancel_event=cancel_event,
+        progress_callback=lambda p, i, n, m: emit("rendering", p, f"Chapter {i} of {n}: {m}"),
+        branding_settings=branding_settings,
+    )
+    check_cancelled()
+    emit("rendering", 99.0, "Saving the chapter shorts")
+    shorts, final_folder = _organize_final_clips(shorts, work_dir, output_root, 3)
+    try:
+        remember_clipped_ranges(youtube_url, shorts)
+    except OSError:
+        pass
+    return {
+        "mode": "local",
+        "source_video_url": None,
+        "source_path": source_path,
+        "output_folder": str(final_folder),
+        "transcript": {"segments": burn_segments, "duration": duration},
+        "video_analysis": {},
+        "highlights": highlights,
+        "candidates": highlights,
+        "analysis_summary": {"clip_source": "youtube_chapters", "chapters": len(highlights)},
+        "shorts": shorts,
+        "chapter_count": len(shorts),
+        "ai": {},
+    }
+
+
 def _run_local_in_workspace(
     youtube_url: str,
     num_clips: int,
@@ -407,6 +498,7 @@ def _run_local_in_workspace(
     activity_callback=None,
     vision_model: Optional[str] = None,
     min_clip_seconds: Optional[int] = None,
+    clip_source: str = "highlights",
 ) -> Dict:
     from .local.clipper import crop_highlights_local, probe_video
     clip_floor = normalize_min_clip_seconds(min_clip_seconds)
@@ -429,6 +521,13 @@ def _run_local_in_workspace(
         progress_callback=lambda p, m: emit("downloading", p, m),
         cancel_event=cancel_event,
     )
+    if str(clip_source) == "youtube_chapters":
+        return _render_youtube_chapters(
+            youtube_url, source_path, cache_dir, work_dir, output_root,
+            aspect_ratio, captions, framing, caption_position, caption_highlight_color,
+            caption_font_size, caption_font_family, caption_font_style, caption_outline,
+            caption_shadow, caption_margin, branding_settings, cancel_event, emit,
+        )
 
     check_cancelled()
     emit("transcribing", None, "Loading speech transcript")
@@ -864,6 +963,7 @@ def generate_shorts(
     activity_callback=None,
     vision_model: Optional[str] = None,
     min_clip_seconds: Optional[int] = None,
+    clip_source: str = "highlights",
 ) -> Dict:
     """Run the full pipeline and return a structured result.
 
@@ -885,9 +985,37 @@ def generate_shorts(
           "shorts": [...],           # top `num_clips` with clip_url / local path
         }
     """
+    from .youtube_chapters import normalize_clip_source
     mode = (mode or "api").lower()
-    if not 3 <= int(num_clips) <= 15:
+    clip_source = normalize_clip_source(clip_source)
+    if clip_source != "youtube_chapters" and not 3 <= int(num_clips) <= 15:
         raise ValueError("Choose between 3 and 15 clips.")
+    if mode == "local" and clip_source == "youtube_chapters":
+        return _run_local(
+            youtube_url, num_clips, aspect_ratio, download_format, language,
+            captions=captions, progress_callback=progress_callback,
+            cancel_event=cancel_event, ollama_model=ollama_model,
+            llm_provider=llm_provider, llm_model=llm_model or ollama_model,
+            copy_model=copy_model,
+            ollama_machine=ollama_machine, ollama_endpoint=ollama_endpoint,
+            activity_callback=activity_callback,
+            framing=framing,
+            caption_position=caption_position,
+            caption_highlight_color=caption_highlight_color,
+            caption_font_size=caption_font_size,
+            caption_font_family=caption_font_family,
+            caption_font_style=caption_font_style,
+            caption_outline=caption_outline,
+            caption_shadow=caption_shadow,
+            caption_margin=caption_margin,
+            output_root=output_root,
+            analysis_depth=analysis_depth,
+            analysis_callback=analysis_callback,
+            branding_settings=branding_settings,
+            vision_model=vision_model,
+            min_clip_seconds=min_clip_seconds,
+            clip_source=clip_source,
+        )
     analysis_depth = str(analysis_depth or "deep").lower()
     if analysis_depth not in {"fast", "balanced", "deep"}:
         raise ValueError("Choose Fast, Balanced, or Deep analysis.")

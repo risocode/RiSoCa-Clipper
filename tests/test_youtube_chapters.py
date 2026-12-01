@@ -1,0 +1,220 @@
+"""YouTube chapters become one short each, without a highlight search."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from shorts_generator.dashboard import DashboardHandler, rerender_chapter_spoken_captions
+from shorts_generator.pipeline import _render_youtube_chapters, generate_shorts
+from shorts_generator.youtube_chapters import (
+    CAPTION_MISSING_NOTE, NO_CHAPTERS_MESSAGE, chapter_spoken_lines,
+    highlights_from_chapters, normalize_clip_source, parse_caption_text, usable_chapters,
+)
+
+
+class YouTubeChapterTests(unittest.TestCase):
+    def test_four_chapters_keep_their_titles_and_times(self):
+        raw = [
+            {"start_time": 0, "end_time": 40, "title": "Enterable Buildings"},
+            {"start_time": 40, "end_time": 95, "title": "Jason And Lucia"},
+            {"start_time": 95, "end_time": 130, "title": "Map Brief"},
+            {"start_time": 130, "end_time": 180, "title": "Progress"},
+            {"start_time": 180, "end_time": 181.5, "title": "Too Short"},
+        ]
+        chapters = usable_chapters(raw, duration=200)
+        highlights = highlights_from_chapters(chapters)
+        self.assertEqual(len(highlights), 4)
+        self.assertEqual([item["title"] for item in highlights], [
+            "Enterable Buildings", "Jason And Lucia", "Map Brief", "Progress",
+        ])
+        self.assertEqual(highlights[0]["start_time"], 0)
+        self.assertEqual(highlights[0]["end_time"], 40)
+        self.assertEqual(highlights[0]["hook_title"], "Enterable Buildings")
+
+    def test_a_video_with_no_chapters_says_find_moments_can_still_be_used(self):
+        self.assertEqual(usable_chapters([], duration=90), [])
+        with self.assertRaisesRegex(RuntimeError, NO_CHAPTERS_MESSAGE):
+            highlights_from_chapters([])
+
+    def test_the_last_chapter_can_end_at_the_video_duration(self):
+        chapters = usable_chapters(
+            [{"start_time": 12, "end_time": None, "title": "Final Stretch"}],
+            duration=50,
+        )
+        self.assertEqual(chapters[0]["end_time"], 50)
+
+    def test_caption_tracks_keep_the_spoken_line(self):
+        vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nEnter the building\n"
+        json3 = '{"events":[{"tStartMs":1000,"dDurationMs":2000,"segs":[{"utf8":"Enter the building"}]}]}'
+        self.assertEqual(parse_caption_text(vtt, "vtt")[0]["text"], "Enter the building")
+        self.assertEqual(parse_caption_text(json3, "json3")[0]["start"], 1.0)
+        self.assertEqual(parse_caption_text(json3, "json3")[0]["end"], 3.0)
+
+    def test_create_keeps_find_moments_as_the_default(self):
+        page = Path(__file__).resolve().parents[1] / "shorts_generator" / "web" / "dashboard.html"
+        html = page.read_text(encoding="utf-8")
+        self.assertIn('id="clipSource"', html)
+        self.assertIn('value="highlights" selected>Find moments', html)
+        self.assertIn('value="youtube_chapters">YouTube chapters', html)
+        self.assertIn("Each YouTube chapter becomes one short.", html)
+        self.assertEqual(normalize_clip_source(""), "highlights")
+        with self.assertRaises(ValueError):
+            normalize_clip_source("clips")
+
+    def test_chapter_mode_does_not_start_the_highlight_model(self):
+        with patch("shorts_generator.pipeline._run_local", return_value={"shorts": []}) as run_local:
+            generate_shorts(
+                "https://www.youtube.com/watch?v=abcdefghijk",
+                num_clips=3, mode="local", clip_source="youtube_chapters",
+            )
+        self.assertEqual(run_local.call_args.kwargs["clip_source"], "youtube_chapters")
+
+    def test_spoken_lines_stay_inside_one_chapter(self):
+        segments = [
+            {"start": 1, "end": 3, "text": "the truck is stuck"},
+            {"start": 49, "end": 52, "text": "functional vehicle upgrades"},
+            {"start": 72, "end": 74, "text": "the next chapter"},
+        ]
+        self.assertEqual(chapter_spoken_lines(segments, 49, 72), ["functional vehicle upgrades"])
+
+    def test_missing_youtube_captions_use_the_local_transcript(self):
+        spoken = [{"start": 1.0, "end": 4.0, "text": "the truck is stuck", "words": []}]
+        captured = {}
+
+        def crop(source, highlights, **kwargs):
+            captured["highlights"] = highlights
+            captured["kwargs"] = kwargs
+            return [
+                {"title": item["title"], "start_time": item["start_time"], "end_time": item["end_time"], "clip_url": "kept"}
+                for item in highlights
+            ]
+
+        stored = {"chapters": [
+            {"start_time": 0, "end_time": 20, "title": "Functional Vehicle Upgrades"},
+            {"start_time": 20, "end_time": 40, "title": "Map Brief"},
+        ], "captions": []}
+        with patch("shorts_generator.local.downloader._extract_youtube_video_id", return_value="videoid"), \
+             patch("shorts_generator.youtube_chapters.load_markers", return_value=stored), \
+             patch("shorts_generator.youtube_chapters.fetch_markers", side_effect=AssertionError("captions were fetched again")), \
+             patch("shorts_generator.local.clipper.probe_video", return_value={"duration": 80}), \
+             patch("shorts_generator.local.transcriber.transcribe_local", return_value={"segments": spoken, "duration": 80}) as transcribe, \
+             patch("shorts_generator.local.clipper.crop_highlights_local", side_effect=crop), \
+             patch("shorts_generator.pipeline._organize_final_clips", side_effect=lambda shorts, *_args: (shorts, Path("ready"))), \
+             patch("shorts_generator.pipeline.remember_clipped_ranges"), \
+             patch("shorts_generator.local.llm.call_local_llm", side_effect=AssertionError("highlight model")):
+            result = _render_youtube_chapters(
+                "https://www.youtube.com/watch?v=abcdefghijk", "source.mp4", Path("cache"), Path("work"), Path("out"),
+                "9:16", True, "full_blur", "bottom", "yellow", 58, "Arial", "bold", 3, 1, 23, None, None, lambda *_args: None,
+            )
+        self.assertEqual(transcribe.call_count, 1)
+        self.assertTrue(captured["kwargs"]["captions"])
+        self.assertEqual(captured["kwargs"]["transcript_segments"], spoken)
+        self.assertEqual(
+            [(item["title"], item["start_time"], item["end_time"]) for item in captured["highlights"]],
+            [("Functional Vehicle Upgrades", 0, 20), ("Map Brief", 20, 40)],
+        )
+        self.assertNotIn("no burned captions", captured["highlights"][0]["description"])
+        self.assertEqual(result["chapter_count"], 2)
+        self.assertEqual(result["transcript"]["segments"], spoken)
+
+    def test_an_empty_transcript_keeps_the_chapter_and_the_note(self):
+        stored = {"chapters": [{"start_time": 0, "end_time": 20, "title": "Functional Vehicle Upgrades"}], "captions": []}
+
+        def crop(source, highlights, **kwargs):
+            self.assertFalse(kwargs["captions"])
+            self.assertIn("no burned captions", highlights[0]["description"])
+            return [{"title": highlights[0]["title"], "start_time": 0, "end_time": 20, "clip_url": "kept"}]
+
+        with patch("shorts_generator.local.downloader._extract_youtube_video_id", return_value="videoid"), \
+             patch("shorts_generator.youtube_chapters.load_markers", return_value=stored), \
+             patch("shorts_generator.local.clipper.probe_video", return_value={"duration": 40}), \
+             patch("shorts_generator.local.transcriber.transcribe_local", return_value={"segments": [], "duration": 40}), \
+             patch("shorts_generator.local.clipper.crop_highlights_local", side_effect=crop), \
+             patch("shorts_generator.pipeline._organize_final_clips", side_effect=lambda shorts, *_args: (shorts, Path("ready"))), \
+             patch("shorts_generator.pipeline.remember_clipped_ranges"):
+            result = _render_youtube_chapters(
+                "https://www.youtube.com/watch?v=abcdefghijk", "source.mp4", Path("cache"), Path("work"), Path("out"),
+                "9:16", True, "full_blur", "bottom", "yellow", 58, "Arial", "bold", 3, 1, 23, None, None, lambda *_args: None,
+            )
+        self.assertEqual(result["chapter_count"], 1)
+
+    def test_repair_keeps_the_chapter_cut_title_and_upload_details(self):
+        spoken = [{"start": 50, "end": 55, "text": "the suspension is upgraded"}]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "Functional Vehicle Upgrades"
+            folder.mkdir()
+            source = root / "source.mp4"
+            source.write_bytes(b"source")
+            previous = folder / "short.mp4"
+            previous.write_bytes(b"old")
+            metadata = {
+                "title": "Functional Vehicle Upgrades",
+                "description": "Functional Vehicle Upgrades\n\nFunctional Vehicle Upgrades",
+                "hashtags": ["#Gaming", "#Shorts"],
+                "thumbnail_hooks": ["Functional Vehicle Upgrades"],
+            }
+            job = {
+                "status": "complete",
+                "options": {
+                    "clip_source": "youtube_chapters", "captions": True, "output_dir": str(root),
+                    "aspect_ratio": "9:16", "framing": "full_blur",
+                },
+                "output_folder": str(folder),
+                "result": {
+                    "source_path": str(source),
+                    "transcript": {"segments": []},
+                    "shorts": [{
+                        "title": "Functional Vehicle Upgrades",
+                        "hook_title": "Functional Vehicle Upgrades",
+                        "start_time": 49,
+                        "end_time": 72,
+                        "description": CAPTION_MISSING_NOTE,
+                        "clip_url": str(previous),
+                        "upload_metadata": dict(metadata),
+                        "branding": {},
+                    }],
+                },
+            }
+
+            def crop(*args, **kwargs):
+                self.assertEqual(args[1], 49)
+                self.assertEqual(args[2], 72)
+                self.assertEqual(kwargs["hook_title"], "Functional Vehicle Upgrades")
+                self.assertEqual(kwargs["transcript_segments"], spoken)
+                self.assertTrue(kwargs["captions"])
+                self.assertEqual(kwargs["branding_mode"], "retain")
+                Path(args[4]).write_bytes(b"new")
+                Path(args[4]).with_suffix(".srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nupgraded\n", encoding="utf-8")
+
+            with patch("shorts_generator.dashboard.probe_video", return_value={"duration": 200, "width": 1080, "height": 1920}), \
+                 patch("shorts_generator.dashboard.measure_loudness", return_value=-16.0), \
+                 patch("shorts_generator.dashboard.upload_enabled", return_value=False), \
+                 patch("shorts_generator.pipeline.generate_shorts", side_effect=AssertionError("highlight model")), \
+                 patch("shorts_generator.local.llm.call_local_llm", side_effect=AssertionError("highlight model")):
+                outcome = rerender_chapter_spoken_captions(job, transcribe=lambda *_args, **_kwargs: {"segments": spoken, "duration": 200}, crop=crop)
+            clip = job["result"]["shorts"][0]
+            self.assertTrue(outcome["added"])
+            self.assertEqual(clip["start_time"], 49)
+            self.assertEqual(clip["end_time"], 72)
+            self.assertEqual(clip["hook_title"], "Functional Vehicle Upgrades")
+            self.assertEqual(clip["upload_metadata"], metadata)
+            self.assertEqual(clip["description"], "YouTube chapter")
+            self.assertTrue(str(clip["captions_path"]).endswith(".srt"))
+            handler = DashboardHandler.__new__(DashboardHandler)
+            spoken_text = handler._youtube_transcript(clip, job["result"]["transcript"]["segments"])
+            self.assertIn("the suspension is upgraded", spoken_text)
+            self.assertNotIn("no burned captions", spoken_text)
+
+    def test_create_offers_spoken_captions_for_a_finished_chapter_job(self):
+        page = Path(__file__).resolve().parents[1] / "shorts_generator" / "web" / "dashboard.html"
+        html = page.read_text(encoding="utf-8")
+        dashboard = Path(__file__).resolve().parents[1] / "shorts_generator" / "dashboard.py"
+        source = dashboard.read_text(encoding="utf-8")
+        self.assertIn("Add spoken captions", html)
+        self.assertIn('id="captionProgress"', html)
+        self.assertIn("chapter-captions", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
