@@ -24,7 +24,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 UPLOAD_START_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
 TOKEN_PATH = AI_CONFIG_DIR / "youtube-oauth.json"
-_oauth_state = {"value": "", "at": 0.0}
+ACCOUNTS_PATH = AI_CONFIG_DIR / "youtube-accounts.json"
+_oauth_state = {"value": "", "at": 0.0, "account": ""}
 
 
 def _setting(name: str) -> str:
@@ -40,21 +41,129 @@ def _saved_refresh_token() -> str:
     return token.strip() if isinstance(token, str) else ""
 
 
-def refresh_token() -> str:
+def _account_store() -> Dict:
+    try:
+        payload = json.loads(ACCOUNTS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"accounts": {}, "active": ""}
+    if not isinstance(payload, dict):
+        return {"accounts": {}, "active": ""}
+    accounts = payload.get("accounts") if isinstance(payload.get("accounts"), dict) else {}
+    return {"accounts": accounts, "active": str(payload.get("active") or "")}
+
+
+def _write_account_store(store: Dict) -> None:
+    AI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = ACCOUNTS_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps({"active": store.get("active") or "", "accounts": store.get("accounts") or {}}), encoding="utf-8")
+    temporary.replace(ACCOUNTS_PATH)
+
+
+def _numbered_account_ids() -> List[str]:
+    store = _account_store()["accounts"]
+    found = []
+    for number in range(1, 10):
+        slot = str(number)
+        if slot in store or any(_setting(f"YOUTUBE_{name}_{slot}") for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN")):
+            found.append(slot)
+    return found
+
+
+def account_ids() -> List[str]:
+    """Configured YouTube slots. Numbered .env entries are Account 1, Account 2, and so on."""
+    found = _numbered_account_ids()
+    store = _account_store()["accounts"]
+    if "default" in store or any(_setting(f"YOUTUBE_{name}") for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN")):
+        return ["default", *found]
+    return found
+
+
+def _client_pair(account_id: str) -> tuple:
+    number = "" if account_id == "default" else account_id
+    suffix = f"_{number}" if number else ""
+    return _setting(f"YOUTUBE_CLIENT_ID{suffix}"), _setting(f"YOUTUBE_CLIENT_SECRET{suffix}")
+
+
+def _token_for(account_id: str) -> str:
+    number = "" if account_id == "default" else account_id
+    suffix = f"_{number}" if number else ""
+    env_token = _setting(f"YOUTUBE_REFRESH_TOKEN{suffix}")
+    if env_token:
+        return env_token
+    slot = _account_store()["accounts"].get(account_id)
+    saved = str(slot.get("refresh_token") or "").strip() if isinstance(slot, dict) else ""
+    if saved:
+        return saved
+    if account_id == "default" or (account_id == "1" and "default" not in account_ids()):
+        return _saved_refresh_token()
+    return ""
+
+
+def _active_account_id(ids: Optional[List[str]] = None) -> str:
+    slots = ids if ids is not None else account_ids()
+    if not slots:
+        return ""
+    active = _account_store().get("active") or ""
+    if active in slots and _client_pair(active)[0] and _client_pair(active)[1] and _token_for(active):
+        return active
+    for account_id in slots:
+        client_id, secret = _client_pair(account_id)
+        if client_id and secret and _token_for(account_id):
+            return account_id
+    return slots[0]
+
+
+def account_label(account_id: str) -> str:
+    if account_id == "default":
+        return "YouTube account"
+    return f"Account {account_id}"
+
+
+def youtube_accounts() -> List[Dict]:
+    """Account choices for the scheduler. Tokens and secrets stay out of this list."""
+    ids = account_ids()
+    active = _active_account_id(ids)
+    rows = []
+    for account_id in ids:
+        client_id, secret = _client_pair(account_id)
+        token = _token_for(account_id)
+        rows.append({
+            "id": account_id,
+            "label": account_label(account_id),
+            "ready": bool(client_id and secret and token),
+            "needs_sign_in": bool(client_id and secret and not token),
+            "active": account_id == active and bool(client_id and secret and token),
+        })
+    return rows
+
+
+def refresh_token(account_id: str = "") -> str:
+    if account_ids():
+        return _token_for(account_id or _active_account_id())
     return _setting("YOUTUBE_REFRESH_TOKEN") or _saved_refresh_token()
 
 
 def connection_status() -> Dict:
     """Report which YouTube settings are present without revealing their values."""
-    present = {
-        "YOUTUBE_CLIENT_ID": bool(_setting("YOUTUBE_CLIENT_ID")),
-        "YOUTUBE_CLIENT_SECRET": bool(_setting("YOUTUBE_CLIENT_SECRET")),
-        "YOUTUBE_REFRESH_TOKEN": bool(refresh_token()),
-    }
-    missing = [name for name, ready in present.items() if not ready]
+    accounts = youtube_accounts()
+    if accounts:
+        missing = [] if any(item["ready"] for item in accounts) else ["YOUTUBE_REFRESH_TOKEN"]
+        connected = any(item["ready"] for item in accounts)
+        active = next((item["id"] for item in accounts if item["active"]), "")
+    else:
+        present = {
+            "YOUTUBE_CLIENT_ID": bool(_setting("YOUTUBE_CLIENT_ID")),
+            "YOUTUBE_CLIENT_SECRET": bool(_setting("YOUTUBE_CLIENT_SECRET")),
+            "YOUTUBE_REFRESH_TOKEN": bool(_setting("YOUTUBE_REFRESH_TOKEN") or _saved_refresh_token()),
+        }
+        missing = [name for name, ready in present.items() if not ready]
+        connected = not missing
+        active = ""
     return {
-        "connected": not missing,
+        "connected": connected,
         "missing": missing,
+        "accounts": accounts,
+        "active_account_id": active,
         "category_id": YOUTUBE_CATEGORY_GAMING,
         "category_label": "Gaming",
         "privacy_status": "private",
@@ -286,20 +395,33 @@ def youtube_insert_body(metadata: Dict) -> Dict:
     }
 
 
-def authorization_url(redirect_uri: str) -> str:
-    client_id = _setting("YOUTUBE_CLIENT_ID")
-    if not client_id or not _setting("YOUTUBE_CLIENT_SECRET"):
-        raise RuntimeError("Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET to .env, then restart the dashboard.")
+def _connect_account(account_id: str = "") -> str:
+    requested = str(account_id or "").strip()
+    ids = account_ids()
+    if requested and requested in ids:
+        return requested
+    for item in youtube_accounts():
+        if item["needs_sign_in"]:
+            return item["id"]
+    return _active_account_id(ids) or (ids[0] if ids else "default")
+
+
+def authorization_url(redirect_uri: str, account_id: str = "") -> str:
+    account_id = _connect_account(account_id)
+    client_id, secret = _client_pair(account_id)
+    if not client_id or not secret:
+        raise RuntimeError("Add the YouTube client id and secret for that account to .env, then restart the dashboard.")
     state = secrets.token_urlsafe(24)
     _oauth_state["value"] = state
     _oauth_state["at"] = time.time()
+    _oauth_state["account"] = account_id
     query = urllib.parse.urlencode({
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": YOUTUBE_UPLOAD_SCOPE,
         "access_type": "offline",
-        "prompt": "consent",
+        "prompt": "consent select_account",
         "state": state,
     })
     return f"{AUTH_URL}?{query}"
@@ -338,22 +460,46 @@ def _post_form(url: str, fields: Dict[str, str]) -> Dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def remember_account_token(account_id: str, token: str) -> None:
+    value = str(token or "").strip()
+    if not value:
+        raise RuntimeError("YouTube did not return a refresh token. Approve the connection again and allow offline access.")
+    store = _account_store()
+    current = store["accounts"].get(account_id)
+    slot = dict(current) if isinstance(current, dict) else {}
+    slot["refresh_token"] = value
+    store["accounts"][account_id] = slot
+    store["active"] = account_id
+    _write_account_store(store)
+    if account_id in {"default", "1"} and "default" not in account_ids():
+        save_refresh_token(value)
+    elif account_id == "default":
+        save_refresh_token(value)
+
+
 def exchange_authorization_code(code: str, redirect_uri: str) -> None:
+    account_id = str(_oauth_state.get("account") or _connect_account())
+    client_id, secret = _client_pair(account_id)
     payload = _post_form(TOKEN_URL, {
         "code": code,
-        "client_id": _setting("YOUTUBE_CLIENT_ID"),
-        "client_secret": _setting("YOUTUBE_CLIENT_SECRET"),
+        "client_id": client_id,
+        "client_secret": secret,
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
     })
-    save_refresh_token(str(payload.get("refresh_token") or ""))
+    remember_account_token(account_id, str(payload.get("refresh_token") or ""))
 
 
-def _access_token() -> str:
+def _access_token(account_id: str = "") -> str:
+    account_id = account_id or _active_account_id() or "default"
+    client_id, secret = _client_pair(account_id)
+    token = refresh_token(account_id)
+    if not client_id or not secret or not token:
+        raise RuntimeError("That YouTube account still needs its client id, secret, and sign-in.")
     payload = _post_form(TOKEN_URL, {
-        "client_id": _setting("YOUTUBE_CLIENT_ID"),
-        "client_secret": _setting("YOUTUBE_CLIENT_SECRET"),
-        "refresh_token": refresh_token(),
+        "client_id": client_id,
+        "client_secret": secret,
+        "refresh_token": token,
         "grant_type": "refresh_token",
     })
     token = str(payload.get("access_token") or "").strip()
@@ -382,7 +528,7 @@ def youtube_api_error(status_code: int, payload: object, stage: str) -> str:
     return f"YouTube did not accept the video ({status_code})."
 
 
-def upload_scheduled_video(path: Path, metadata: Dict) -> str:
+def upload_scheduled_video(path: Path, metadata: Dict, account_id: str = "") -> str:
     """Upload one private video and let YouTube publish it at the scheduled time."""
     import requests
 
@@ -394,7 +540,7 @@ def upload_scheduled_video(path: Path, metadata: Dict) -> str:
         UPLOAD_START_URL,
         json=body,
         headers={
-            "Authorization": f"Bearer {_access_token()}",
+            "Authorization": f"Bearer {_access_token(account_id or str(metadata.get('youtube_account_id') or ''))}",
             "X-Upload-Content-Type": "video/mp4",
             "X-Upload-Content-Length": str(video.stat().st_size),
         },

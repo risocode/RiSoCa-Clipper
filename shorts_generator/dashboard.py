@@ -1937,6 +1937,7 @@ def _youtube_queue() -> dict:
             "publish_at_utc": upload.get("publish_at_utc") or "",
             "youtube_status": upload.get("youtube_status") or "ready",
             "youtube_video_id": upload.get("youtube_video_id") or "",
+            "youtube_account_id": upload.get("youtube_account_id") or "",
             "youtube_error": upload.get("youtube_error") or "",
             "accepted": bool(upload.get("accepted", True)),
             "duration": round(float(info.get("duration") or ((clip.get("end_time") or 0) - (clip.get("start_time") or 0))), 2),
@@ -2479,8 +2480,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _youtube_connect(self) -> None:
         redirect_uri = f"http://127.0.0.1:{PORT}/api/youtube/oauth/callback"
+        account_id = (parse_qs(urlparse(self.path).query).get("account") or [""])[0]
         try:
-            target = authorization_url(redirect_uri)
+            target = authorization_url(redirect_uri, account_id)
         except RuntimeError as exc:
             self._json(400, {"error": str(exc)})
             return
@@ -2687,9 +2689,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     if not saved_when or saved_when <= now + timedelta(minutes=2):
                         raise ValueError(f"Clip {index + 1} must publish at least a few minutes from now.")
                     when = saved_when
+                account_id = str(update.get("account_id") or "").strip()
                 metadata.update({
                     "title": title,
                     "description": description,
+                    "youtube_account_id": account_id,
                     "tags": tags[:15],
                     "hashtags": [f"#{word.replace(' ', '')}" for word in tags[:8]],
                     "publish_at": when.isoformat(timespec="seconds"),
@@ -2722,7 +2726,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         for job, clip, metadata in scheduled:
             source = (job.get("options") or {}).get("url") or ""
             try:
-                video_id = upload_scheduled_video(Path(clip["clip_url"]), metadata)
+                video_id = upload_scheduled_video(Path(clip["clip_url"]), metadata, str(metadata.get("youtube_account_id") or ""))
                 metadata["youtube_video_id"] = video_id
                 metadata["youtube_status"] = "scheduled"
                 metadata["youtube_error"] = ""

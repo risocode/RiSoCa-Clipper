@@ -1,9 +1,13 @@
+import json
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from shorts_generator.upload_metadata import build_upload_metadata
 from shorts_generator.highlights import _format_hook_title
+import shorts_generator.youtube_schedule as youtube_schedule
 from shorts_generator.youtube_schedule import (
     align_lineup_to_now, assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, upload_lineup, youtube_api_error, youtube_insert_body,
 )
@@ -154,15 +158,54 @@ class YouTubeScheduleTests(unittest.TestCase):
         self.assertNotIn("400", message)
 
     def test_connection_status_names_missing_settings_without_values(self):
-        previous = {name: os.environ.pop(name, None) for name in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")}
+        names = ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"]
+        for number in range(1, 10):
+            names.extend([f"YOUTUBE_CLIENT_ID_{number}", f"YOUTUBE_CLIENT_SECRET_{number}", f"YOUTUBE_REFRESH_TOKEN_{number}"])
+        previous = {name: os.environ.pop(name, None) for name in names}
+        previous_path = youtube_schedule.ACCOUNTS_PATH
         try:
-            status = connection_status()
+            with tempfile.TemporaryDirectory() as folder:
+                youtube_schedule.ACCOUNTS_PATH = Path(folder) / "accounts.json"
+                status = connection_status()
             self.assertFalse(status["connected"])
             self.assertIn("YOUTUBE_CLIENT_ID", status["missing"])
             self.assertTrue(set(status["missing"]).issubset({"YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"}))
         finally:
+            youtube_schedule.ACCOUNTS_PATH = previous_path
             for name, value in previous.items():
                 if value is not None:
+                    os.environ[name] = value
+
+    def test_numbered_accounts_stay_separate_and_hide_tokens(self):
+        names = ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"]
+        for number in range(1, 10):
+            names.extend([f"YOUTUBE_CLIENT_ID_{number}", f"YOUTUBE_CLIENT_SECRET_{number}", f"YOUTUBE_REFRESH_TOKEN_{number}"])
+        previous = {name: os.environ.pop(name, None) for name in names}
+        previous_path = youtube_schedule.ACCOUNTS_PATH
+        os.environ["YOUTUBE_CLIENT_ID_1"] = "client-one"
+        os.environ["YOUTUBE_CLIENT_SECRET_1"] = "secret-one"
+        os.environ["YOUTUBE_REFRESH_TOKEN_1"] = "token-one"
+        os.environ["YOUTUBE_CLIENT_ID_2"] = "client-two"
+        os.environ["YOUTUBE_CLIENT_SECRET_2"] = "secret-two"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                youtube_schedule.ACCOUNTS_PATH = Path(folder) / "accounts.json"
+                status = connection_status()
+                self.assertEqual(youtube_schedule._client_pair("1")[0], "client-one")
+                self.assertEqual(youtube_schedule._client_pair("2")[0], "client-two")
+                self.assertEqual(youtube_schedule._token_for("1"), "token-one")
+                self.assertEqual(youtube_schedule._token_for("2"), "")
+            self.assertEqual([item["id"] for item in status["accounts"]], ["1", "2"])
+            self.assertTrue(status["accounts"][0]["ready"])
+            self.assertTrue(status["accounts"][1]["needs_sign_in"])
+            self.assertNotIn("token-one", json.dumps(status))
+            self.assertNotIn("secret-one", json.dumps(status))
+        finally:
+            youtube_schedule.ACCOUNTS_PATH = previous_path
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
                     os.environ[name] = value
 
 
