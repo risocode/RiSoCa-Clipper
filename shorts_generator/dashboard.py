@@ -46,7 +46,7 @@ from .local.clipper import (
 )
 from .upload_metadata import build_upload_metadata
 from .youtube_schedule import (
-    assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state,
+    align_lineup_to_now, assign_hourly_schedule, authorization_url, connection_status, consume_oauth_state,
     repair_stale_publish_times,
     exchange_authorization_code, parse_youtube_copy, upload_scheduled_video, youtube_copy_prompt,
 )
@@ -1258,7 +1258,12 @@ def _youtube_queue() -> dict:
         pending = [clip.setdefault("upload_metadata", {}) for clip in shorts if not (clip.get("upload_metadata") or {}).get("publish_at")]
         if pending:
             assign_hourly_schedule(pending)
-        repaired = repair_stale_publish_times([clip.setdefault("upload_metadata", {}) for clip in shorts])
+        metadata_rows = [clip.setdefault("upload_metadata", {}) for clip in shorts]
+        repaired, _youtube_updates = align_lineup_to_now(metadata_rows)
+        for metadata in metadata_rows:
+            if metadata.get("youtube_video_id") and "insufficient authentication scopes" in str(metadata.get("youtube_error") or "").lower():
+                metadata["youtube_error"] = ""
+                repaired = True
         shortened = False
         for clip in shorts:
             metadata = clip.setdefault("upload_metadata", {})
@@ -1272,6 +1277,7 @@ def _youtube_queue() -> dict:
         if pending or shortened or repaired:
             try:
                 _persist_upload_package(job)
+                _persist_history_safely(job)
             except (OSError, ValueError):
                 pass
     clips = []

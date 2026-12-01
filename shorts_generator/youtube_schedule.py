@@ -83,6 +83,39 @@ def _publish_moment(value: str, now: datetime) -> Optional[datetime]:
     return when
 
 
+def align_lineup_to_now(items: List[Dict], now: Optional[datetime] = None):
+    """Set the lineup from the current time. The first open clip publishes one hour from now.
+
+    A clip already on YouTube keeps its time once that time has passed. Returns whether
+    local times changed, and the scheduled clips whose YouTube time should be updated.
+    """
+    moment = _moment(now)
+    slot = (moment + timedelta(hours=1)).replace(second=0, microsecond=0)
+    changed = False
+    youtube_updates = []
+    for item in items:
+        status = item.get("youtube_status")
+        if status == "uploading":
+            continue
+        video_id = str(item.get("youtube_video_id") or "").strip()
+        if video_id or status == "scheduled":
+            continue
+        current = _publish_moment(item.get("publish_at") or "", moment)
+        if current is not None and abs((current - slot).total_seconds()) <= 10 * 60:
+            slot += timedelta(hours=1)
+            continue
+        previous = (item.get("publish_at") or "", item.get("publish_at_utc") or "")
+        item["publish_at"] = slot.isoformat(timespec="seconds")
+        item["publish_at_utc"] = slot.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if video_id:
+            youtube_updates.append((item, previous))
+        elif status not in {"scheduled", "uploading"}:
+            item["youtube_status"] = "ready"
+        changed = True
+        slot += timedelta(hours=1)
+    return changed, youtube_updates
+
+
 def repair_stale_publish_times(items: List[Dict], now: Optional[datetime] = None) -> bool:
     """Move an elapsed lineup forward. The first open clip publishes one hour from now."""
     moment = _moment(now)

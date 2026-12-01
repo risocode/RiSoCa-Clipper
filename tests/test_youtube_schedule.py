@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from shorts_generator.upload_metadata import build_upload_metadata
 from shorts_generator.highlights import _format_hook_title
 from shorts_generator.youtube_schedule import (
-    assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, youtube_api_error, youtube_insert_body,
+    align_lineup_to_now, assign_hourly_schedule, connection_status, parse_youtube_copy, repair_stale_publish_times, youtube_api_error, youtube_insert_body,
 )
 
 
@@ -51,6 +51,31 @@ class YouTubeScheduleTests(unittest.TestCase):
         self.assertEqual(times[1] - times[0], timedelta(hours=1))
         self.assertEqual(items[2]["youtube_video_id"], "abc123")
         self.assertFalse(repair_stale_publish_times(items, start))
+
+    def test_a_future_lineup_moves_to_one_hour_from_the_current_time(self):
+        start = datetime(2026, 12, 1, 4, 58, tzinfo=timezone.utc)
+        later = (start + timedelta(hours=5)).isoformat()
+        items = [
+            {"title": "Live", "publish_at": (start + timedelta(hours=3)).isoformat(), "youtube_video_id": "abc123", "youtube_status": "scheduled"},
+            {"title": "Next", "publish_at": later, "youtube_status": "ready"},
+        ]
+        changed, updates = align_lineup_to_now(items, start)
+        self.assertTrue(changed)
+        self.assertEqual(updates, [])
+        self.assertEqual(datetime.fromisoformat(items[0]["publish_at"]), start + timedelta(hours=3))
+        self.assertEqual(datetime.fromisoformat(items[1]["publish_at"]), datetime(2026, 12, 1, 5, 58, tzinfo=timezone.utc))
+        again, more = align_lineup_to_now(items, start + timedelta(minutes=5))
+        self.assertFalse(again)
+        self.assertEqual(more, [])
+
+    def test_a_publish_time_that_already_passed_stays_on_youtube(self):
+        start = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        published = (start - timedelta(hours=2)).isoformat()
+        items = [{"title": "Live", "publish_at": published, "youtube_video_id": "abc123", "youtube_status": "scheduled"}]
+        changed, updates = align_lineup_to_now(items, start)
+        self.assertFalse(changed)
+        self.assertEqual(updates, [])
+        self.assertEqual(items[0]["publish_at"], published)
 
     def test_upload_body_schedules_a_private_gaming_video(self):
         body = youtube_insert_body({
