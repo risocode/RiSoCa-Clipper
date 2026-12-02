@@ -54,12 +54,12 @@ Built for creators, agencies, and developers who don't want to pay $20â€“$3
 
 ## One-button start on any computer
 
-Clone the repository, then run one file:
+Clone the repository, then use two files on Windows:
 
-- Windows: double-click `START-RISOCA-CLIPPER.bat`
-- Linux or macOS: `bash start.sh`
+- `SETUP-RISOCA-CLIPPER.bat` is the first-time button. It checks the computer and installs whatever is missing (Python, FFmpeg, Ollama, the Python packages). It reads the RAM and GPU memory, then downloads the largest Ollama model that fits (for example `qwen3:32b-q8_0` on a 48 GB GPU, `qwen2.5:3b` on a small PC). It creates `.env` with defaults for that computer, only if `.env` does not exist yet, and creates a `Youtube-Clip` folder outside the project for finished clips (`D:\Youtube-Clip` when the project is on `D:`). Then it starts Ollama and the dashboard.
+- `START-RISOCA-CLIPPER.bat` is the everyday button. It only starts Ollama and the dashboard. It does not install tools or download a model.
 
-The button checks the computer and installs whatever is missing (Python, FFmpeg, Ollama, the Python packages). It reads the RAM and GPU memory, then downloads the largest Ollama model that fits (for example `qwen3:32b-q8_0` on a 48 GB GPU, `qwen2.5:3b` on a small PC). It creates `.env` with defaults for that computer, only if `.env` does not exist yet, and creates a `Youtube-Clip` folder outside the project for finished clips (`D:\Youtube-Clip` when the project is on `D:`). Then it starts Ollama and the dashboard. The first run downloads several gigabytes; later runs only start the app.
+On Linux or macOS, `bash start.sh` does the first-time setup. The first setup run downloads several gigabytes; later starts only open the app.
 
 Gemini, OpenAI, and Grok stay available. Paste a key into `.env` to turn one on. The RunPod server keeps using the scripts in `runpod/`.
 
