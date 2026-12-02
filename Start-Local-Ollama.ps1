@@ -21,7 +21,14 @@ function Get-OllamaExecutable {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
     }
-    throw 'Ollama was not found. Install it on this PC, then run the launcher again.'
+    Write-Host ''
+    Write-Host 'FAILED: Ollama was not found.' -ForegroundColor Red
+    Write-Host 'Do these steps by hand, then run SETUP-RISOCA-CLIPPER.bat again:'
+    Write-Host '  1. Open https://ollama.com/download and install Ollama for Windows.'
+    Write-Host '  2. Start Ollama from the Start menu.'
+    Write-Host '  3. Open a new PowerShell window and run: ollama --version'
+    Write-Host '  4. When that prints a version, run the setup button again.'
+    exit 1
 }
 
 function Get-OllamaModelNames {
@@ -46,7 +53,14 @@ if ($null -ne $already) {
 
 $listener = Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
-    throw 'Port 11434 is already in use, but Ollama did not answer. The launcher did not stop that program.'
+    Write-Host ''
+    Write-Host 'FAILED: Port 11434 is already in use, but Ollama did not answer.' -ForegroundColor Red
+    Write-Host 'Do these steps by hand. This setup does not close the other program for you:'
+    Write-Host '  1. Open Task Manager.'
+    Write-Host '  2. End the program that is using port 11434, or end an old Ollama process.'
+    Write-Host '  3. Open PowerShell and run: ollama serve'
+    Write-Host '  4. Leave that window open and run SETUP-RISOCA-CLIPPER.bat again.'
+    exit 1
 }
 
 $exe = Get-OllamaExecutable
@@ -74,7 +88,15 @@ for ($attempt = 0; $attempt -lt 40; $attempt++) {
     if ($null -ne $names) { break }
 }
 if ($null -eq $names) {
-    throw "Ollama did not answer at http://127.0.0.1:11434. Check AI\Logs\ollama-local-$stamp.stderr.log."
+    Write-Host ''
+    Write-Host 'FAILED: Ollama did not answer at http://127.0.0.1:11434.' -ForegroundColor Red
+    Write-Host "The error log is AI\Logs\ollama-local-$stamp.stderr.log"
+    Write-Host 'Do these steps by hand:'
+    Write-Host '  1. Open that log and read the last lines.'
+    Write-Host '  2. Open PowerShell in this project folder.'
+    Write-Host '  3. Run: ollama serve'
+    Write-Host '  4. Leave that window open. When it stays running, run SETUP-RISOCA-CLIPPER.bat again.'
+    exit 1
 }
 Set-Content -LiteralPath $PidFile -Value $process.Id -Encoding ASCII
 Write-Host 'Ollama is ready at http://127.0.0.1:11434.'

@@ -464,6 +464,16 @@ def _say(message: str = "") -> None:
     print(message, flush=True)
 
 
+def manual_steps(title: str, steps: List[str]) -> int:
+    """Print a numbered list of what to do by hand, then signal failure."""
+    _say("")
+    _say(f"FAILED: {title}")
+    _say("Do these steps by hand, then run SETUP-RISOCA-CLIPPER.bat again:")
+    for number, step in enumerate(steps, start=1):
+        _say(f"  {number}. {step}")
+    return 1
+
+
 def command_prepare() -> int:
     hardware = detect_hardware()
     _say("This computer")
@@ -474,18 +484,41 @@ def command_prepare() -> int:
     for label, ok, detail in check_tools():
         _say(f"  [{'ok' if ok else 'MISSING'}] {label}: {detail}")
         if not ok:
-            problems.append(label)
+            problems.append((label, detail))
     if problems:
-        _say("")
-        _say("Missing: " + ", ".join(problems) + ". The start button installs these; run it again after they finish.")
-        return 1
+        steps = []
+        for label, detail in problems:
+            steps.append(f"{label} is missing ({detail}).")
+        steps.extend([
+            "Close this window.",
+            "Right-click SETUP-RISOCA-CLIPPER.bat and choose Run as administrator.",
+            "If that still fails, install the missing program from its website and open a new window.",
+            "Python: https://www.python.org/downloads/  (tick Add python.exe to PATH)",
+            "FFmpeg: winget install --id Gyan.FFmpeg -e",
+            "Ollama: https://ollama.com/download",
+        ])
+        return manual_steps("A required program is still missing.", steps)
 
-    clip_dir = ensure_clip_dir()
+    try:
+        clip_dir = ensure_clip_dir()
+    except RuntimeError as exc:
+        return manual_steps(str(exc), [
+            "Create a folder named Youtube-Clip on the same drive as this project.",
+            r"Example: if the project is D:\RiSoCa Cliper, create D:\Youtube-Clip",
+            "Confirm you can save a file in that folder, then run the setup button again.",
+        ])
     created_ai = ensure_ai_folders(read_env(PROJECT_ROOT / ".env"))
     env_path = PROJECT_ROOT / ".env"
     existing = read_env(env_path)
     disk = free_disk_gb(ai_root(existing) / "Models")
-    choice = choose_text_model(hardware, (), disk)
+    try:
+        choice = choose_text_model(hardware, (), disk)
+    except RuntimeError as exc:
+        return manual_steps(str(exc), [
+            "Free disk space on the drive that holds this project. The smallest model needs about 4 GB free.",
+            "Empty the Recycle Bin and remove old downloads.",
+            "Run SETUP-RISOCA-CLIPPER.bat again.",
+        ])
     whisper = choose_whisper(hardware)
     created_env = ensure_env(choice["model"], whisper, clip_dir, env_path)
 
@@ -503,15 +536,22 @@ def command_model() -> int:
     base_url = env.get("OLLAMA_BASE_URL") or LOCAL_OLLAMA_URL
     installed = installed_models(base_url)
     if installed is None:
-        _say(f"Ollama is not answering at {base_url}. Start it first, then run this again.")
-        return 1
+        return manual_steps(f"Ollama is not answering at {base_url}.", [
+            "Open a new PowerShell window.",
+            "Run: ollama serve",
+            "Leave that window open.",
+            "Run SETUP-RISOCA-CLIPPER.bat again.",
+            "If port 11434 is already taken, close the other program in Task Manager first.",
+        ])
     hardware = detect_hardware()
     disk = free_disk_gb(ai_root(env) / "Models")
     try:
         choice = target_model(hardware, env.get("OLLAMA_MODEL", ""), installed, disk)
     except RuntimeError as exc:
-        _say(str(exc))
-        return 1
+        return manual_steps(str(exc), [
+            "Free at least 4 GB on the drive that holds this project.",
+            "Run SETUP-RISOCA-CLIPPER.bat again.",
+        ])
     model = choice["model"]
     if choice["installed"]:
         _say(f"Model ready: {model} ({choice['reason']}). Nothing to download.")
@@ -521,8 +561,13 @@ def command_model() -> int:
         try:
             pull_model(base_url, model)
         except RuntimeError as exc:
-            _say(str(exc))
-            return 1
+            return manual_steps(str(exc), [
+                "Check that this computer is online.",
+                "Open a new PowerShell window.",
+                f"Run: ollama pull {model}",
+                "Wait until that command finishes. It can take a long time.",
+                "Run SETUP-RISOCA-CLIPPER.bat again. It will see the model and will not download it twice.",
+            ])
         installed = installed_models(base_url) or []
         _say(f"Model ready: {model}")
     if sync_ai_settings(model, installed, env):
