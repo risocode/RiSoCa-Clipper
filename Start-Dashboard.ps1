@@ -10,7 +10,17 @@ $DashboardUrl = 'http://127.0.0.1:8765'
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     $PythonLauncher = Get-Command py -ErrorAction SilentlyContinue
     if ($PythonLauncher) {
-        & $PythonLauncher.Source -3.12 -m venv $EnvironmentRoot
+        # Prefer 3.12, then any other supported version the launcher knows about.
+        $created = $false
+        foreach ($version in '3.12', '3.13', '3.11', '3.10') {
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $PythonLauncher.Source "-$version" -m venv $EnvironmentRoot 2>$null
+            $exit = $LASTEXITCODE
+            $ErrorActionPreference = $previousPreference
+            if ($exit -eq 0) { $created = $true; break }
+        }
+        if (-not $created) { throw 'No Python 3.10 to 3.13 was found. Run START-RISOCA-CLIPPER.bat so it can install Python.' }
     } else {
         $PythonLauncher = Get-Command python -ErrorAction SilentlyContinue
         if (-not $PythonLauncher) { throw 'Install Python 3.10 or newer, then run this launcher again.' }

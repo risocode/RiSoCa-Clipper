@@ -112,7 +112,7 @@ def _absolute_output_path(value) -> Path:
         return resolve_clip_output_dir(value)
     except (OSError, ValueError) as exc:
         raise ValueError(
-            "Output folder must be an absolute path, such as D:\\Youtube Clips on Windows "
+            "Output folder must be an absolute path, such as D:\\Youtube-Clip on Windows "
             "or /workspace/risoca-ai/output on the RunPod server."
         ) from exc
 

@@ -5,12 +5,22 @@ cd /d "%~dp0"
 echo Starting RiSoCa Clipper from:
 echo   %CD%
 echo.
-echo This window starts everything used on this PC:
-echo   1. Ollama at http://127.0.0.1:11434
-echo   2. The Clipper dashboard
-echo   3. The browser at http://127.0.0.1:8765
+echo This one button sets up and starts everything on this PC:
+echo   1. Checks this computer and installs what is missing
+echo   2. Starts Ollama at http://127.0.0.1:11434
+echo   3. Downloads the AI model that fits this computer (first time only)
+echo   4. Starts the dashboard at http://127.0.0.1:8765
 echo.
-echo [1/2] Ollama
+echo [1/4] Checking this computer
+powershell.exe -NoLogo -ExecutionPolicy Bypass -File "%~dp0Setup-Machine.ps1" -Step Prepare
+if errorlevel 1 (
+    echo.
+    echo Setup did not finish. Nothing was started. Read the message above, then run this again.
+    pause
+    exit /b 1
+)
+echo.
+echo [2/4] Ollama
 powershell.exe -NoLogo -ExecutionPolicy Bypass -File "%~dp0Start-Local-Ollama.ps1"
 if errorlevel 1 (
     echo.
@@ -19,5 +29,14 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo [2/2] Dashboard and browser
+echo [3/4] AI model
+powershell.exe -NoLogo -ExecutionPolicy Bypass -File "%~dp0Setup-Machine.ps1" -Step Model
+if errorlevel 1 (
+    echo.
+    echo The AI model is not ready. The dashboard was not opened.
+    pause
+    exit /b 1
+)
+echo.
+echo [4/4] Dashboard and browser
 powershell.exe -NoLogo -NoExit -ExecutionPolicy Bypass -File "%~dp0Start-Dashboard.ps1"

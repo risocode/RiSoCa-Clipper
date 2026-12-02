@@ -4,9 +4,8 @@ $ModelStore = Join-Path $ProjectRoot 'AI\Models\Ollama'
 $HealthUrl = 'http://127.0.0.1:11434/api/tags'
 $PidFile = Join-Path $ProjectRoot 'AI\Temp\clipper-ollama-local.pid'
 
-if (-not (Test-Path -LiteralPath (Join-Path $ModelStore 'manifests') -PathType Container)) {
-    throw "The model folder is missing: $ModelStore. No model was downloaded or moved."
-}
+# A new computer has no model folder yet. Create it; the next setup step downloads the model.
+New-Item -ItemType Directory -Path $ModelStore -Force | Out-Null
 
 function Get-OllamaExecutable {
     $candidates = @()
@@ -36,11 +35,12 @@ function Get-OllamaModelNames {
 
 $already = Get-OllamaModelNames
 if ($null -ne $already) {
-    if ($already.Count -eq 0) {
-        throw 'Ollama is already running at http://127.0.0.1:11434, but it has no models. The launcher did not replace it or download models.'
-    }
     Write-Host "Ollama is already running at http://127.0.0.1:11434."
-    Write-Host "Models: $($already -join ', ')"
+    if ($already.Count -eq 0) {
+        Write-Host 'It has no models yet. The next step downloads one.'
+    } else {
+        Write-Host "Models: $($already -join ', ')"
+    }
     return
 }
 

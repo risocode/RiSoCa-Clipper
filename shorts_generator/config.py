@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from .machine_setup import default_clip_dir
+
 from .ai_resources import (
     AI_ROOT, AI_TEMP_DIR, CACHE_PROCESSING, CACHE_WHISPER, CACHE_VISION,
     OLLAMA_EXECUTABLE, OLLAMA_MODELS_DIR, ensure_ai_layout,
@@ -163,9 +165,8 @@ def windows_style_path(value) -> bool:
 
 
 def default_clip_output_dir() -> str:
-    if os.name == "nt":
-        return r"D:\Youtube Clips"
-    return "/workspace/risoca-ai/output"
+    """Youtube-Clip on the project's drive on Windows; the persistent volume on RunPod."""
+    return str(default_clip_dir())
 
 
 def resolve_clip_output_dir(value=None) -> Path:
@@ -174,7 +175,7 @@ def resolve_clip_output_dir(value=None) -> Path:
     if os.name == "nt":
         path = Path(os.path.expandvars(os.path.expanduser(raw or default_clip_output_dir())))
         if not path.is_absolute():
-            raise ValueError("Output folder must be an absolute path, such as D:\\Youtube Clips.")
+            raise ValueError("Output folder must be an absolute path, such as D:\\Youtube-Clip.")
         return path.resolve()
     if not raw or windows_style_path(raw):
         path = Path(default_clip_output_dir())

@@ -132,7 +132,7 @@ def _output_root_for_job(job: dict) -> Path:
     return g('OUTPUT_ROOT')
 
 def _inside_saved_clips(path, *, need_dir: bool = False) -> bool:
-    """True when a clip file or folder is inside the saved clips folder, D:\\Youtube Clips."""
+    """True when a clip file or folder is inside the saved clips folder, such as D:\\Youtube-Clip."""
     try:
         target = g('Path')(str(path or '')).resolve()
         root = g('Path')(g('OUTPUT_ROOT')).resolve()
