@@ -272,7 +272,7 @@ def _safe_folder_part(value: str, fallback: str, limit: int = 84) -> str:
     return value
 
 
-def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path, min_clip_seconds: int = MIN_CLIP_SECONDS) -> tuple[List[Dict], Path]:
+def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path, min_clip_seconds: int = MIN_CLIP_SECONDS, folder_name: str = "") -> tuple[List[Dict], Path]:
     usable = [
         clip for clip in shorts
         if (not clip.get("error") and clip.get("clip_url") and Path(clip["clip_url"]).is_file()
@@ -295,7 +295,7 @@ def _organize_final_clips(shorts: List[Dict], work_dir: Path, output_root: Path,
             item.unlink()
 
     best = max(usable, key=lambda clip: float(clip.get("score") or 0))
-    title = _safe_folder_part(best.get("title", ""), "AI Selected Clips")
+    title = _safe_folder_part(folder_name or best.get("title", ""), "AI Selected Clips")
     suffix = 1
     while True:
         destination = output_root / (title if suffix == 1 else f"{title} ({suffix})")
@@ -394,13 +394,39 @@ def _write_titles_with_copy_model(highlights, model, provider, cancel_event, emi
         emit("finding_highlights", None, f"Titles stayed with the highlight model. {str(exc)[:180]}")
 
 
+def _fill_numbered_chapter_titles(highlights, segments, *, provider, model, machine, cancel_event, emit) -> None:
+    """Ask the text model for a real title and description when a chapter label is only a number."""
+    from .local.llm import call_local_llm
+    from .ollama_machines import resolve_machine
+    from .youtube_chapters import chapter_needs_generated_title, fill_missing_chapter_copy
+
+    if not any(chapter_needs_generated_title(item.get("title")) for item in highlights):
+        return
+    emit("finding_highlights", None, "Writing titles for chapters that have no title")
+    base_url = ""
+    if str(provider or "ollama").strip().lower() == "ollama" and machine:
+        spec = resolve_machine(machine)
+        if spec and spec.get("available") is not False:
+            base_url = spec.get("base_url") or ""
+
+    def ask(prompt: str) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Job cancelled by user.")
+        return call_local_llm(
+            prompt, model=model or None, provider=provider or "ollama",
+            base_url=base_url or None, cancel_event=cancel_event,
+        )
+
+    fill_missing_chapter_copy(highlights, segments, ask)
+
+
 def _render_youtube_chapters(
     youtube_url: str, source_path: str, cache_dir: Path, work_dir: Path, output_root: Path,
     aspect_ratio: str, captions: bool, framing: str,
     caption_position: str, caption_highlight_color: str, caption_font_size: int,
     caption_font_family: str, caption_font_style: str, caption_outline: int,
     caption_shadow: int, caption_margin: int, branding_settings: Optional[Dict],
-    cancel_event, emit,
+    cancel_event, emit, llm_provider: str = "", llm_model: str = "", ollama_machine: str = "",
 ) -> Dict:
     """Render every YouTube chapter. This path does not ask a highlight model."""
     from .local.clipper import crop_highlights_local, probe_video
@@ -421,7 +447,7 @@ def _render_youtube_chapters(
         check_cancelled()
         stored = fetch_markers(youtube_url)
         if video_id:
-            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [])
+            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [], stored.get("title") or "")
     duration = float(probe_video(source_path).get("duration") or 0)
     chapters = usable_chapters(stored.get("chapters"), duration=duration or None)
     if captions and stored.get("captions") is None:
@@ -430,7 +456,7 @@ def _render_youtube_chapters(
         refreshed = fetch_markers(youtube_url)
         stored["captions"] = refreshed.get("captions") or []
         if video_id:
-            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [])
+            save_markers(marker_path(cache_dir, video_id), stored.get("chapters") or [], stored.get("captions") or [], stored.get("title") or "")
     cues = stored.get("captions") or []
     spoken_segments = []
     if captions and not cues:
@@ -447,6 +473,10 @@ def _render_youtube_chapters(
     burn_captions = bool(captions and burn_segments)
     highlights = highlights_from_chapters(chapters, captions_missing=bool(captions) and not burn_segments)
     check_cancelled()
+    _fill_numbered_chapter_titles(
+        highlights, burn_segments, provider=llm_provider, model=llm_model,
+        machine=ollama_machine, cancel_event=cancel_event, emit=emit,
+    )
     _assign_title_highlights(highlights, provider="ollama", model="", base_url="", cancel_event=cancel_event, emit=emit)
     emit("rendering", 0.0, f"Rendering {len(highlights)} YouTube chapters")
     shorts = crop_highlights_local(
@@ -463,7 +493,7 @@ def _render_youtube_chapters(
     )
     check_cancelled()
     emit("rendering", 99.0, "Saving the chapter shorts")
-    shorts, final_folder = _organize_final_clips(shorts, work_dir, output_root, 3)
+    shorts, final_folder = _organize_final_clips(shorts, work_dir, output_root, 3, folder_name=str(stored.get("title") or ""))
     try:
         remember_clipped_ranges(youtube_url, shorts)
     except OSError:
@@ -545,6 +575,8 @@ def _run_local_in_workspace(
             aspect_ratio, captions, framing, caption_position, caption_highlight_color,
             caption_font_size, caption_font_family, caption_font_style, caption_outline,
             caption_shadow, caption_margin, branding_settings, cancel_event, emit,
+            llm_provider=str(llm_provider or ""), llm_model=str(llm_model or ollama_model or ""),
+            ollama_machine=str(ollama_machine or ""),
         )
 
     check_cancelled()

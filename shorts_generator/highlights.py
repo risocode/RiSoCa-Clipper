@@ -464,7 +464,7 @@ def _format_hook_title(value: str) -> str:
     parts = []
     for part in text.split(" / "):
         words = [word for word in part.strip(" .").split() if word][:7]
-        if len(words) >= 2:
+        if words:
             parts.append(words)
     if not parts:
         return ""
@@ -479,6 +479,8 @@ def _format_hook_title(value: str) -> str:
         for part in parts[1:]:
             if rank(part) <= rank(chosen):
                 chosen = part
+    if len(chosen) == 1 and "-" in chosen[0]:
+        return chosen[0][:100]
     return _title_case(" ".join(chosen[:7]))[:100]
 
 

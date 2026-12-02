@@ -301,7 +301,7 @@ class OllamaMachineTests(unittest.TestCase):
     def test_frontend_choice_function_uses_the_same_online_and_offline_rules(self):
         import subprocess
         from pathlib import Path
-        html = Path("shorts_generator/web/dashboard.html").read_text(encoding="utf-8")
+        html = Path("shorts_generator/web/js/common.js").read_text(encoding="utf-8")
         start = html.index("function providerChoiceState")
         end = html.index("function updateAiChoice")
         script = html[start:end] + """

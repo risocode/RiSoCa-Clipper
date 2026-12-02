@@ -49,6 +49,19 @@ class UploadLedgerTests(unittest.TestCase):
             )
             self.assertIsNone(later)
             self.assertEqual(ledger.read_text(encoding="utf-8").count("video-one"), 1)
+            other = remember_upload(
+                source="https://www.youtube.com/watch?v=abcdefghijk",
+                start=10,
+                end=70,
+                file_path=str(clip),
+                video_id="video-two",
+                title="Monster Player NPC Reaction",
+                channel_id="second",
+                ledger_path=ledger,
+            )
+            self.assertEqual(other["youtube_video_id"], "video-two")
+            self.assertEqual(match_upload(file_path=str(clip), channel_id="default", ledger_path=ledger)["youtube_video_id"], "video-one")
+            self.assertEqual(match_upload(file_path=str(clip), channel_id="second", ledger_path=ledger)["youtube_video_id"], "video-two")
 
 
 if __name__ == "__main__":

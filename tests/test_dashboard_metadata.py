@@ -75,7 +75,7 @@ class DashboardMetadataTests(unittest.TestCase):
         self.assertEqual(targets[0][4], 18.0)
         self.assertTrue(dashboard._clip_is_on_youtube(uploaded))
         self.assertFalse(dashboard._clip_is_on_youtube(waiting))
-        page = Path("shorts_generator/web/dashboard.html").read_text(encoding="utf-8")
+        page = "\n".join(path.read_text(encoding="utf-8") for path in [Path("shorts_generator/web/dashboard.html"), *sorted(Path("shorts_generator/web/js").glob("*.js"))])
         self.assertIn("Update all titles", page)
         self.assertIn("'Update clip'", page)
         self.assertIn("/api/youtube/refresh-titles", page)
@@ -97,7 +97,7 @@ class DashboardMetadataTests(unittest.TestCase):
         short_clip = {"start_time": 10, "end_time": 40}
         self.assertEqual(dashboard._edit_clip_floor(highlight, long_clip), 60)
         self.assertEqual(dashboard._edit_clip_floor(highlight, short_clip), 3)
-        page = Path("shorts_generator/web/dashboard.html").read_text(encoding="utf-8")
+        page = "\n".join(path.read_text(encoding="utf-8") for path in Path("shorts_generator/web/js").glob("*.js"))
         self.assertIn("clip_source==='youtube_chapters')return 3", page)
 
     def test_edited_title_replaces_the_saved_hook_title(self):
@@ -255,6 +255,8 @@ class DashboardMetadataTests(unittest.TestCase):
                         "upload_metadata": {
                             "thumbnail_hooks": ["Kept One", "Kept Two", "Kept Three"],
                             "selected_thumbnail_hook": 2,
+                            "tags": ["Old Tag"],
+                            "publish_at": "2026-12-03T06:00:00",
                         },
                     }]},
                 }
@@ -264,6 +266,7 @@ class DashboardMetadataTests(unittest.TestCase):
                     "title": "Edited title",
                     "description": "Edited description",
                     "hashtags": ["#Chairs"],
+                    "tags": ["GTA 6", "Hidden Mechanics"],
                 }]})
                 handler._json = Mock()
                 handler._save_upload_metadata(job)
@@ -271,6 +274,8 @@ class DashboardMetadataTests(unittest.TestCase):
                 self.assertEqual(saved["title"], "Edited title")
                 self.assertEqual(saved["thumbnail_hooks"], ["Kept One", "Kept Two", "Kept Three"])
                 self.assertEqual(saved["selected_thumbnail_hook"], 2)
+                self.assertEqual(saved["tags"], ["GTA 6", "Hidden Mechanics"])
+                self.assertEqual(saved["publish_at"], "2026-12-03T06:00:00")
             finally:
                 dashboard.OUTPUT_ROOT = original_root
 
@@ -358,6 +363,49 @@ class DashboardMetadataTests(unittest.TestCase):
                 self.assertEqual(job["result"]["shorts"][0]["upload_metadata"]["title"], "Sent Title")
             finally:
                 dashboard.OUTPUT_ROOT = original_root
+
+
+    def test_library_pages_keep_only_the_saved_clips_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inside = root / "50 Hidden Mechanic in GTA 6"
+            outside = root.parent / "other-clips"
+            inside.mkdir()
+            outside.mkdir()
+            clip = inside / "clip.mp4"
+            clip.write_bytes(b"clip")
+            original = dashboard.OUTPUT_ROOT
+            dashboard.OUTPUT_ROOT = root
+            try:
+                self.assertTrue(dashboard._inside_saved_clips(inside, need_dir=True))
+                self.assertTrue(dashboard._inside_saved_clips(clip))
+                self.assertFalse(dashboard._inside_saved_clips(outside, need_dir=True))
+                self.assertFalse(dashboard._inside_saved_clips(root, need_dir=True))
+            finally:
+                dashboard.OUTPUT_ROOT = original
+                outside.rmdir()
+
+    def test_a_video_with_no_clip_files_stays_off_the_list(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            video = root / "Intro"
+            history = root / "history"
+            video.mkdir()
+            history.mkdir()
+            clip = video / "01 - Intro.mp4"
+            job_id = "b" * 32
+            (history / f"{job_id}.json").write_text(json.dumps({"job": {"id": job_id, "result": {"shorts": [{"clip_url": str(clip), "title": "Intro"}]}}}), encoding="utf-8")
+            original_root = dashboard.OUTPUT_ROOT
+            original_history = dashboard.HISTORY_DIR
+            dashboard.OUTPUT_ROOT = root
+            dashboard.HISTORY_DIR = history
+            try:
+                self.assertFalse(dashboard._history_entry_has_clips({"id": job_id, "output_folder": str(video)}))
+                clip.write_bytes(b"clip")
+                self.assertTrue(dashboard._history_entry_has_clips({"id": job_id, "output_folder": str(video)}))
+            finally:
+                dashboard.OUTPUT_ROOT = original_root
+                dashboard.HISTORY_DIR = original_history
 
 
 if __name__ == "__main__":

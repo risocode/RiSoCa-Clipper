@@ -202,7 +202,7 @@ def download_youtube_local(
         if video_id:
             try:
                 from ..youtube_chapters import chapters_from_info, marker_path, save_markers
-                save_markers(marker_path(out_dir, video_id), chapters_from_info(info or {}), None)
+                save_markers(marker_path(out_dir, video_id), chapters_from_info(info or {}), None, (info or {}).get("title") or "")
             except (OSError, ValueError, TypeError) as exc:
                 print(f"[download/local] could not save YouTube chapters: {exc}", flush=True)
         path = ydl.prepare_filename(info)

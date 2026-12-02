@@ -1,182 +1,129 @@
 """YouTube fields and hourly publishing for finished clips.
 
-Credentials stay in the environment or in the ignored AI config folder.
-This module never returns those values.
+Credentials and uploads live in youtube_oauth and youtube_publish.
+This module keeps the lineup and the title text, and re-exports the
+names the dashboard and tests already use.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
-import secrets
-import time
-import urllib.parse
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Dict, List, Optional
 
-from .ai_resources import AI_CONFIG_DIR
+from .upload_metadata import HASHTAG_PATTERN, compose_hashtags
+from .youtube_oauth import (
+    ACCOUNTS_PATH, TOKEN_PATH, YOUTUBE_CATEGORY_GAMING, YOUTUBE_UPLOAD_SCOPE,
+    _client_pair, _token_for, account_ids, account_label, authorization_url,
+    connection_status, consume_oauth_state, disconnect_account, exchange_authorization_code,
+    refresh_channel_profile, refresh_token, remember_account_token, save_refresh_token,
+    youtube_accounts,
+)
+from .youtube_publish import (
+    upload_limit_error, upload_scheduled_video, video_processing_status,
+    youtube_api_error, youtube_insert_body, youtube_watch_url,
+)
+
+_CHANNEL_STATUS_KEYS = (
+    "youtube_status", "youtube_video_id", "youtube_url", "youtube_error",
+    "publish_at", "publish_at_utc", "youtube_processing", "youtube_processing_failure", "youtube_processing_at",
+)
 
 
-YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
-YOUTUBE_CATEGORY_GAMING = "20"
-TOKEN_URL = "https://oauth2.googleapis.com/token"
-AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-UPLOAD_START_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
-TOKEN_PATH = AI_CONFIG_DIR / "youtube-oauth.json"
-ACCOUNTS_PATH = AI_CONFIG_DIR / "youtube-accounts.json"
-_oauth_state = {"value": "", "at": 0.0, "account": ""}
+def ensure_channel_record(metadata: Dict, account_id: str = "default") -> Dict:
+    """Return the mutable upload record for one channel. The original send stays on default."""
+    account_id = str(account_id or "default") or "default"
+    uploads = metadata.get("youtube_uploads")
+    if not isinstance(uploads, dict):
+        uploads = {}
+        metadata["youtube_uploads"] = uploads
+    record = uploads.get(account_id)
+    if not isinstance(record, dict):
+        record = {}
+        uploads[account_id] = record
+    legacy_id = str(metadata.get("youtube_video_id") or "").strip()
+    if account_id == "default" and legacy_id and not str(record.get("youtube_video_id") or "").strip():
+        record["youtube_video_id"] = legacy_id
+        record["youtube_status"] = metadata.get("youtube_status") or "scheduled"
+        for key in ("youtube_url", "youtube_error", "publish_at", "publish_at_utc"):
+            if metadata.get(key) and not record.get(key):
+                record[key] = metadata.get(key)
+    if account_id == "default" and not record.get("publish_at") and not str(record.get("youtube_video_id") or "").strip() and metadata.get("publish_at"):
+        record["publish_at"] = metadata.get("publish_at") or ""
+        record["publish_at_utc"] = metadata.get("publish_at_utc") or ""
+    if not record.get("youtube_status"):
+        record["youtube_status"] = "scheduled" if str(record.get("youtube_video_id") or "").strip() else "ready"
+    return record
 
 
-def _setting(name: str) -> str:
-    return os.getenv(name, "").strip()
-
-
-def _saved_refresh_token() -> str:
-    try:
-        payload = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    token = payload.get("refresh_token") if isinstance(payload, dict) else ""
-    return token.strip() if isinstance(token, str) else ""
-
-
-def _account_store() -> Dict:
-    try:
-        payload = json.loads(ACCOUNTS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"accounts": {}, "active": ""}
-    if not isinstance(payload, dict):
-        return {"accounts": {}, "active": ""}
-    accounts = payload.get("accounts") if isinstance(payload.get("accounts"), dict) else {}
-    return {"accounts": accounts, "active": str(payload.get("active") or "")}
-
-
-def _write_account_store(store: Dict) -> None:
-    AI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = ACCOUNTS_PATH.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps({"active": store.get("active") or "", "accounts": store.get("accounts") or {}}), encoding="utf-8")
-    temporary.replace(ACCOUNTS_PATH)
-
-
-def _numbered_account_ids() -> List[str]:
-    store = _account_store()["accounts"]
-    found = []
-    for number in range(1, 10):
-        slot = str(number)
-        if slot in store or any(_setting(f"YOUTUBE_{name}_{slot}") for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN")):
-            found.append(slot)
-    return found
-
-
-def account_ids() -> List[str]:
-    """Configured YouTube slots. Numbered .env entries are Account 1, Account 2, and so on."""
-    found = _numbered_account_ids()
-    store = _account_store()["accounts"]
-    if "default" in store or any(_setting(f"YOUTUBE_{name}") for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN")):
-        return ["default", *found]
-    return found
-
-
-def _client_pair(account_id: str) -> tuple:
-    number = "" if account_id == "default" else account_id
-    suffix = f"_{number}" if number else ""
-    return _setting(f"YOUTUBE_CLIENT_ID{suffix}"), _setting(f"YOUTUBE_CLIENT_SECRET{suffix}")
-
-
-def _token_for(account_id: str) -> str:
-    number = "" if account_id == "default" else account_id
-    suffix = f"_{number}" if number else ""
-    env_token = _setting(f"YOUTUBE_REFRESH_TOKEN{suffix}")
-    if env_token:
-        return env_token
-    slot = _account_store()["accounts"].get(account_id)
-    saved = str(slot.get("refresh_token") or "").strip() if isinstance(slot, dict) else ""
-    if saved:
-        return saved
-    if account_id == "default" or (account_id == "1" and "default" not in account_ids()):
-        return _saved_refresh_token()
-    return ""
-
-
-def _active_account_id(ids: Optional[List[str]] = None) -> str:
-    slots = ids if ids is not None else account_ids()
-    if not slots:
-        return ""
-    active = _account_store().get("active") or ""
-    if active in slots and _client_pair(active)[0] and _client_pair(active)[1] and _token_for(active):
-        return active
-    for account_id in slots:
-        client_id, secret = _client_pair(account_id)
-        if client_id and secret and _token_for(account_id):
-            return account_id
-    return slots[0]
-
-
-def account_label(account_id: str) -> str:
-    if account_id == "default":
-        return "YouTube account"
-    return f"Account {account_id}"
-
-
-def youtube_accounts() -> List[Dict]:
-    """Account choices for the scheduler. Tokens and secrets stay out of this list."""
-    ids = account_ids()
-    active = _active_account_id(ids)
-    rows = []
-    for account_id in ids:
-        client_id, secret = _client_pair(account_id)
-        token = _token_for(account_id)
-        rows.append({
-            "id": account_id,
-            "label": account_label(account_id),
-            "ready": bool(client_id and secret and token),
-            "needs_sign_in": bool(client_id and secret and not token),
-            "active": account_id == active and bool(client_id and secret and token),
-        })
-    return rows
-
-
-def refresh_token(account_id: str = "") -> str:
-    if account_ids():
-        return _token_for(account_id or _active_account_id())
-    return _setting("YOUTUBE_REFRESH_TOKEN") or _saved_refresh_token()
-
-
-def connection_status() -> Dict:
-    """Report which YouTube settings are present without revealing their values."""
-    accounts = youtube_accounts()
-    if accounts:
-        missing = [] if any(item["ready"] for item in accounts) else ["YOUTUBE_REFRESH_TOKEN"]
-        connected = any(item["ready"] for item in accounts)
-        active = next((item["id"] for item in accounts if item["active"]), "")
-    else:
-        present = {
-            "YOUTUBE_CLIENT_ID": bool(_setting("YOUTUBE_CLIENT_ID")),
-            "YOUTUBE_CLIENT_SECRET": bool(_setting("YOUTUBE_CLIENT_SECRET")),
-            "YOUTUBE_REFRESH_TOKEN": bool(_setting("YOUTUBE_REFRESH_TOKEN") or _saved_refresh_token()),
-        }
-        missing = [name for name, ready in present.items() if not ready]
-        connected = not missing
-        active = ""
+def channel_view(metadata: Dict, account_id: str = "default") -> Dict:
+    """Status fields for one channel. Another channel does not inherit this video id."""
+    record = ensure_channel_record(metadata, account_id)
+    video_id = str(record.get("youtube_video_id") or "").strip()
     return {
-        "connected": connected,
-        "missing": missing,
-        "accounts": accounts,
-        "active_account_id": active,
-        "category_id": YOUTUBE_CATEGORY_GAMING,
-        "category_label": "Gaming",
-        "privacy_status": "private",
-        "interval_hours": 1,
-        "redirect_uri": "",
+        "youtube_status": record.get("youtube_status") or ("scheduled" if video_id else "ready"),
+        "youtube_video_id": video_id,
+        "youtube_url": record.get("youtube_url") or "",
+        "youtube_error": record.get("youtube_error") or "",
+        "publish_at": record.get("publish_at") or "",
+        "publish_at_utc": record.get("publish_at_utc") or "",
+        "youtube_processing": record.get("youtube_processing") or "",
+        "youtube_processing_failure": record.get("youtube_processing_failure") or "",
+        "youtube_processing_at": record.get("youtube_processing_at") or 0,
     }
 
 
+def apply_channel_fields(metadata: Dict, account_id: str, fields: Dict) -> Dict:
+    """Write one channel's upload result. The original channel also keeps the older top-level fields."""
+    account_id = str(account_id or "default") or "default"
+    record = ensure_channel_record(metadata, account_id)
+    for key, value in fields.items():
+        if key not in _CHANNEL_STATUS_KEYS:
+            continue
+        if value is None:
+            record.pop(key, None)
+        else:
+            record[key] = value
+    if not record.get("youtube_status"):
+        record["youtube_status"] = "scheduled" if str(record.get("youtube_video_id") or "").strip() else "ready"
+    if account_id == "default":
+        for key in ("youtube_status", "youtube_video_id", "youtube_url", "youtube_error", "publish_at", "publish_at_utc"):
+            if key not in fields:
+                continue
+            if fields[key] is None:
+                metadata.pop(key, None)
+            else:
+                metadata[key] = fields[key]
+    return record
+
+
+def channel_has_upload(metadata: Dict, account_id: str = "default") -> bool:
+    view = channel_view(metadata, account_id)
+    if view["youtube_video_id"]:
+        return True
+    return view["youtube_status"] in {"scheduled", "uploading"}
+
+
+def clip_sent_on_any_channel(metadata: Dict) -> bool:
+    if str(metadata.get("youtube_video_id") or "").strip() or metadata.get("youtube_status") in {"scheduled", "uploading"}:
+        return True
+    uploads = metadata.get("youtube_uploads")
+    if not isinstance(uploads, dict):
+        return False
+    for record in uploads.values():
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("youtube_video_id") or "").strip() or record.get("youtube_status") in {"scheduled", "uploading"}:
+            return True
+    return False
+
+
 def _moment(now: Optional[datetime] = None) -> datetime:
-    moment = now.astimezone() if now and now.tzinfo else (now or datetime.now().astimezone())
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    return moment
+    if now is None:
+        return datetime.now().astimezone()
+    if now.tzinfo is None:
+        return now.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return now
 
 
 def _publish_moment(value: str, now: datetime) -> Optional[datetime]:
@@ -192,77 +139,93 @@ def _publish_moment(value: str, now: datetime) -> Optional[datetime]:
     return when
 
 
-def align_lineup_to_now(items: List[Dict], now: Optional[datetime] = None):
-    """Set the lineup from the current time. The first open clip publishes one hour from now.
+PUBLISH_SLOTS = ((0, 0), (6, 0), (11, 0), (12, 0), (15, 0), (18, 0), (19, 0), (20, 0))
 
-    A clip already on YouTube keeps its time once that time has passed. Returns whether
-    local times changed, and the scheduled clips whose YouTube time should be updated.
+
+def _slot_stamp(when: datetime) -> tuple:
+    return (when.year, when.month, when.day, when.hour, when.minute)
+
+
+def _next_fixed_slot(after: datetime) -> datetime:
+    """The next 12am, 6am, 11am, 12pm, 3pm, 6pm, 7pm, or 8pm after this moment."""
+    moment = after
+    day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    for extra in range(4):
+        base = day + timedelta(days=extra)
+        for hour, minute in PUBLISH_SLOTS:
+            slot = base.replace(hour=hour, minute=minute)
+            if slot > moment:
+                return slot
+    return day + timedelta(days=4)
+
+
+def _write_publish_slot(item: Dict, slot: datetime) -> bool:
+    current = item.get("publish_at") or ""
+    utc = slot.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    local = slot.isoformat(timespec="seconds")
+    if current == local and item.get("publish_at_utc") == utc:
+        return False
+    item["publish_at"] = local
+    item["publish_at_utc"] = utc
+    if item.get("youtube_status") not in {"scheduled", "uploading"}:
+        item["youtube_status"] = "ready"
+    return True
+
+
+def _place_on_fixed_slots(items: List[Dict], now: datetime, occupied: Optional[set] = None) -> bool:
+    """Give each waiting clip the next fixed time. A passed time moves to the one after it."""
+    cursor = now
+    taken = set(occupied or ())
+    changed = False
+    for item in items:
+        slot = _next_fixed_slot(cursor)
+        while _slot_stamp(slot) in taken:
+            slot = _next_fixed_slot(slot)
+        changed = _write_publish_slot(item, slot) or changed
+        cursor = slot
+        taken.add(_slot_stamp(slot))
+    return changed
+
+
+def align_lineup_to_now(items: List[Dict], now: Optional[datetime] = None):
+    """Set clips that are not on YouTube to the next fixed times, in the order given.
+
+    A clip already sent keeps its time. That time stays reserved, and the
+    remaining clips take the open times around it, starting at the next slot.
     """
     moment = _moment(now)
-    slot = (moment + timedelta(hours=1)).replace(second=0, microsecond=0)
-    changed = False
-    youtube_updates = []
+    occupied = set()
+    waiting = []
     for item in items:
         status = item.get("youtube_status")
         if status == "uploading":
             continue
         video_id = str(item.get("youtube_video_id") or "").strip()
         if video_id or status == "scheduled":
+            when = _publish_moment(item.get("publish_at") or "", moment)
+            if when is not None:
+                occupied.add(_slot_stamp(when))
             continue
-        current = _publish_moment(item.get("publish_at") or "", moment)
-        if current is not None and abs((current - slot).total_seconds()) <= 10 * 60:
-            slot += timedelta(hours=1)
-            continue
-        previous = (item.get("publish_at") or "", item.get("publish_at_utc") or "")
-        item["publish_at"] = slot.isoformat(timespec="seconds")
-        item["publish_at_utc"] = slot.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if video_id:
-            youtube_updates.append((item, previous))
-        elif status not in {"scheduled", "uploading"}:
-            item["youtube_status"] = "ready"
-        changed = True
-        slot += timedelta(hours=1)
-    return changed, youtube_updates
+        waiting.append(item)
+    return _place_on_fixed_slots(waiting, moment, occupied), []
 
 
 def upload_lineup(jobs: List[dict]) -> List[tuple]:
-    """Publish order for the upload page.
-
-    The last job that already has a clip on YouTube comes first, including the
-    clip that was sent. The newest finished job follows it. Older jobs that
-    were never sent stay in history.
-    """
+    """Every finished video, oldest first, so the first folder takes the earliest times."""
     finished = [
         job for job in jobs
         if isinstance(job, dict) and job.get("status") == "complete" and (job.get("result") or {}).get("shorts")
     ]
     finished.sort(key=lambda item: item.get("finished_at") or item.get("started_at") or 0)
-    if not finished:
-        return []
-    latest = finished[-1]
-    prior = None
-    for job in reversed(finished[:-1]):
-        shorts = (job.get("result") or {}).get("shorts") or []
-        sent = False
-        for clip in shorts:
-            metadata = clip.get("upload_metadata") or {}
-            if str(metadata.get("youtube_video_id") or "").strip() or metadata.get("youtube_status") == "scheduled":
-                sent = True
-                break
-        if sent:
-            prior = job
-            break
     rows = []
-    if prior is not None and prior.get("id") != latest.get("id"):
-        for index, _clip in enumerate((prior.get("result") or {}).get("shorts") or []):
-            rows.append((str(prior.get("id") or ""), index))
-    for index, _clip in enumerate((latest.get("result") or {}).get("shorts") or []):
-        rows.append((str(latest.get("id") or ""), index))
+    for job in finished:
+        for index, _clip in enumerate((job.get("result") or {}).get("shorts") or []):
+            rows.append((str(job.get("id") or ""), index))
     return rows
 
 
 def repair_stale_publish_times(items: List[Dict], now: Optional[datetime] = None) -> bool:
-    """Move an elapsed lineup forward. The first open clip publishes one hour from now."""
+    """Move waiting clips whose time has passed onto the next fixed times."""
     moment = _moment(now)
     pending = [
         item for item in items
@@ -270,48 +233,33 @@ def repair_stale_publish_times(items: List[Dict], now: Optional[datetime] = None
     ]
     if not pending:
         return False
-    earliest = None
-    for item in pending:
+    occupied = set()
+    for item in items:
+        if item in pending:
+            continue
         when = _publish_moment(item.get("publish_at") or "", moment)
-        if when is None:
-            earliest = None
-            break
-        if earliest is None or when < earliest:
-            earliest = when
-    if earliest and earliest > moment + timedelta(minutes=2):
-        return False
-    assign_hourly_schedule(pending, moment)
-    return True
+        if when is not None:
+            occupied.add(_slot_stamp(when))
+    return _place_on_fixed_slots(pending, moment, occupied)
 
 
 def assign_hourly_schedule(items: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
-    """Publish the first clip one hour from now, then one clip each hour."""
-    moment = _moment(now)
-    first = (moment + timedelta(hours=1)).replace(second=0, microsecond=0)
-    for index, item in enumerate(items):
-        when = first + timedelta(hours=index)
-        item["publish_at"] = when.isoformat(timespec="seconds")
-        item["publish_at_utc"] = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if item.get("youtube_status") not in {"scheduled", "uploading"}:
-            item["youtube_status"] = "ready"
+    """Give each clip the next fixed publish time, rotating through the day."""
+    _place_on_fixed_slots(items, _moment(now))
     return items
 
 
 def youtube_copy_prompt(details: Dict) -> str:
     """Ask the local model for a YouTube title, description, and tags."""
     kind = "YouTube Short" if details.get("youtube_format") == "short" else "YouTube video"
-    shorts_rule = "End the description with #Gaming and #Shorts." if kind == "YouTube Short" else "End the description with #Gaming. Do not add #Shorts."
     transcript = str(details.get("transcript") or "").strip()[:2500] or "No transcript lines were saved for this clip."
     return (
         "Write the YouTube upload text for one Gaming clip. Use only events that are in the notes below. "
         "Return one JSON object and nothing else, with keys title, description, and tags.\n"
-        "title: rewrite it as one hook of 5 to 7 words. One phrase only, with no slash and no second line. No hashtags, quotes, or emojis.\n"
-        "description: two or three sentences about what happens, then a blank line, then the hashtags. "
+        "title: rewrite it as one hook of 5, 6, or 7 words. A title of 1, 2, 3, or 4 words is not accepted. One phrase only, with no slash and no second line. No hashtags, quotes, or emojis.\n"
+        "description: two or three sentences about what happens. Do not write hashtags here; the app adds them. "
         "Do not ask the viewer a question and do not use filler such as which part stood out.\n"
-        f"{shorts_rule}\n"
-        "tags: an array of plain words without #. Include Gaming"
-        + (" and Shorts." if kind == "YouTube Short" else ".")
-        + "\n\n"
+        "tags: an array of 5 plain words about this clip, without #. Do not include Gaming or Shorts.\n\n"
         f"Format: {kind}\n"
         f"Length: {details.get('duration') or 'unknown'}\n"
         f"Current title: {details.get('title') or 'Clip'}\n"
@@ -338,8 +286,9 @@ def parse_youtube_copy(raw: str, is_short: bool) -> Dict:
 
     title = _format_hook_title(payload.get("title") or "")
     description = str(payload.get("description") or "").strip()[:5000]
-    if not title or not description:
-        raise ValueError("The AI returned an empty title or description.")
+    from .youtube_chapters import chapter_needs_generated_title
+    if chapter_needs_generated_title(title) or not description:
+        raise ValueError("The title must be 5 to 7 words.")
     tags: List[str] = []
     for value in payload.get("tags") or []:
         tag = " ".join(str(value or "").lstrip("#").split())[:30]
@@ -351,221 +300,16 @@ def parse_youtube_copy(raw: str, is_short: bool) -> Dict:
         tags.insert(1, "Shorts")
     if not is_short:
         tags = [tag for tag in tags if tag.casefold() != "shorts"]
-    extras = []
-    folded = description.casefold()
-    if "#gaming" not in folded:
-        extras.append("#Gaming")
-    if is_short and "#shorts" not in folded:
-        extras.append("#Shorts")
-    if not is_short:
-        description = re.sub(r"(?i)#shorts\b", "", description)
-        description = re.sub(r"[ \t]+\n", "\n", description).strip()
-    if extras:
-        description = description.rstrip() + "\n\n" + " ".join(extras)
-    return {"title": title, "description": description[:5000], "tags": tags[:12]}
-
-
-def youtube_insert_body(metadata: Dict) -> Dict:
-    """Build the videos.insert body YouTube requires for a scheduled Gaming upload."""
-    tags = []
-    for value in metadata.get("tags") or []:
-        tag = str(value or "").strip().lstrip("#")
-        if tag and tag.casefold() not in {item.casefold() for item in tags}:
-            tags.append(tag[:30])
-    title = " ".join(str(metadata.get("title") or "Clip").split())[:100]
-    description = str(metadata.get("description") or title).strip()[:5000]
-    publish_at = str(metadata.get("publish_at_utc") or "").strip()
-    if not publish_at:
-        raise ValueError("Each clip needs a publish time before it can be scheduled.")
-    return {
-        "snippet": {
-            "title": title,
-            "description": description,
-            "tags": tags[:30],
-            "categoryId": YOUTUBE_CATEGORY_GAMING,
-            "defaultLanguage": "en",
-            "defaultAudioLanguage": "en",
-        },
-        "status": {
-            "privacyStatus": "private",
-            "publishAt": publish_at,
-            "selfDeclaredMadeForKids": False,
-            "embeddable": True,
-        },
-    }
-
-
-def _connect_account(account_id: str = "") -> str:
-    requested = str(account_id or "").strip()
-    ids = account_ids()
-    if requested and requested in ids:
-        return requested
-    for item in youtube_accounts():
-        if item["needs_sign_in"]:
-            return item["id"]
-    return _active_account_id(ids) or (ids[0] if ids else "default")
-
-
-def authorization_url(redirect_uri: str, account_id: str = "") -> str:
-    account_id = _connect_account(account_id)
-    client_id, secret = _client_pair(account_id)
-    if not client_id or not secret:
-        raise RuntimeError("Add the YouTube client id and secret for that account to .env, then restart the dashboard.")
-    state = secrets.token_urlsafe(24)
-    _oauth_state["value"] = state
-    _oauth_state["at"] = time.time()
-    _oauth_state["account"] = account_id
-    query = urllib.parse.urlencode({
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": YOUTUBE_UPLOAD_SCOPE,
-        "access_type": "offline",
-        "prompt": "consent select_account",
-        "state": state,
-    })
-    return f"{AUTH_URL}?{query}"
-
-
-def consume_oauth_state(state: str) -> bool:
-    saved = _oauth_state.get("value") or ""
-    fresh = time.time() - float(_oauth_state.get("at") or 0) < 600
-    _oauth_state["value"] = ""
-    return bool(saved) and secrets.compare_digest(saved, str(state or "")) and fresh
-
-
-def save_refresh_token(token: str) -> None:
-    value = str(token or "").strip()
-    if not value:
-        raise RuntimeError("YouTube did not return a refresh token. Approve the connection again and allow offline access.")
-    AI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = TOKEN_PATH.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps({"refresh_token": value}), encoding="utf-8")
-    temporary.replace(TOKEN_PATH)
-
-
-def _post_form(url: str, fields: Dict[str, str]) -> Dict:
-    import requests
-
-    response = requests.post(url, data=fields, timeout=30)
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if response.status_code >= 400:
-        message = ""
-        if isinstance(payload, dict):
-            message = str((payload.get("error_description") or payload.get("error") or ""))[:240]
-        raise RuntimeError(message or f"YouTube rejected the request ({response.status_code}).")
-    return payload if isinstance(payload, dict) else {}
-
-
-def remember_account_token(account_id: str, token: str) -> None:
-    value = str(token or "").strip()
-    if not value:
-        raise RuntimeError("YouTube did not return a refresh token. Approve the connection again and allow offline access.")
-    store = _account_store()
-    current = store["accounts"].get(account_id)
-    slot = dict(current) if isinstance(current, dict) else {}
-    slot["refresh_token"] = value
-    store["accounts"][account_id] = slot
-    store["active"] = account_id
-    _write_account_store(store)
-    if account_id in {"default", "1"} and "default" not in account_ids():
-        save_refresh_token(value)
-    elif account_id == "default":
-        save_refresh_token(value)
-
-
-def exchange_authorization_code(code: str, redirect_uri: str) -> None:
-    account_id = str(_oauth_state.get("account") or _connect_account())
-    client_id, secret = _client_pair(account_id)
-    payload = _post_form(TOKEN_URL, {
-        "code": code,
-        "client_id": client_id,
-        "client_secret": secret,
-        "redirect_uri": redirect_uri,
-        "grant_type": "authorization_code",
-    })
-    remember_account_token(account_id, str(payload.get("refresh_token") or ""))
-
-
-def _access_token(account_id: str = "") -> str:
-    account_id = account_id or _active_account_id() or "default"
-    client_id, secret = _client_pair(account_id)
-    token = refresh_token(account_id)
-    if not client_id or not secret or not token:
-        raise RuntimeError("That YouTube account still needs its client id, secret, and sign-in.")
-    payload = _post_form(TOKEN_URL, {
-        "client_id": client_id,
-        "client_secret": secret,
-        "refresh_token": token,
-        "grant_type": "refresh_token",
-    })
-    token = str(payload.get("access_token") or "").strip()
-    if not token:
-        raise RuntimeError("YouTube did not return an access token. Check the client id, secret, and refresh token.")
-    return token
-
-
-def youtube_api_error(status_code: int, payload: object, stage: str) -> str:
-    """Turn a YouTube error body into a short message for the upload page."""
-    reason = ""
-    message = ""
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            message = str(error.get("message") or "").strip()
-            details = error.get("errors") or []
-            if details and isinstance(details[0], dict):
-                reason = str(details[0].get("reason") or "")
-    if reason == "uploadLimitExceeded":
-        return "YouTube has reached this channel's upload limit. This clip was not sent. Schedule the remaining clips after YouTube allows more uploads."
-    if message:
-        return message[:240]
-    if stage == "open":
-        return f"YouTube did not open the upload ({status_code})."
-    return f"YouTube did not accept the video ({status_code})."
-
-
-def upload_scheduled_video(path: Path, metadata: Dict, account_id: str = "") -> str:
-    """Upload one private video and let YouTube publish it at the scheduled time."""
-    import requests
-
-    video = Path(path)
-    if not video.is_file() or video.stat().st_size <= 0:
-        raise RuntimeError(f"The clip file is missing: {video.name}")
-    body = youtube_insert_body(metadata)
-    started = requests.post(
-        UPLOAD_START_URL,
-        json=body,
-        headers={
-            "Authorization": f"Bearer {_access_token(account_id or str(metadata.get('youtube_account_id') or ''))}",
-            "X-Upload-Content-Type": "video/mp4",
-            "X-Upload-Content-Length": str(video.stat().st_size),
-        },
-        timeout=60,
+    body = HASHTAG_PATTERN.sub("", description)
+    body = re.sub(r"[ \t]+\n", "\n", body)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    hashtags = compose_hashtags(
+        [*(["#Shorts"] if is_short else []), *tags, *HASHTAG_PATTERN.findall(description)],
+        short=is_short,
     )
-    if started.status_code >= 400:
-        try:
-            started_payload = started.json()
-        except ValueError:
-            started_payload = {}
-        raise RuntimeError(youtube_api_error(started.status_code, started_payload, "open"))
-    location = started.headers.get("Location")
-    if not location:
-        raise RuntimeError("YouTube did not return an upload address.")
-    with video.open("rb") as handle:
-        uploaded = requests.put(
-            location,
-            data=handle,
-            headers={"Content-Type": "video/mp4", "Content-Length": str(video.stat().st_size)},
-            timeout=900,
-        )
-    try:
-        payload = uploaded.json()
-    except ValueError:
-        payload = {}
-    if uploaded.status_code >= 400 or not isinstance(payload, dict) or not payload.get("id"):
-        raise RuntimeError(youtube_api_error(uploaded.status_code, payload, "accept"))
-    return str(payload["id"])
+    suffix = " ".join(hashtags)
+    body = body[: max(0, 5000 - len(suffix) - 2)].rstrip()
+    description = f"{body}\n\n{suffix}" if body else suffix
+    return {"title": title, "description": description, "tags": tags[:12], "hashtags": hashtags}
+
+

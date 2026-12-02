@@ -8,7 +8,8 @@ from unittest.mock import patch
 from shorts_generator.dashboard import DashboardHandler, rerender_chapter_spoken_captions
 from shorts_generator.pipeline import _render_youtube_chapters, generate_shorts
 from shorts_generator.youtube_chapters import (
-    CAPTION_MISSING_NOTE, NO_CHAPTERS_MESSAGE, chapter_spoken_lines,
+    CAPTION_MISSING_NOTE, NO_CHAPTERS_MESSAGE, apply_generated_chapter_copy,
+    chapter_needs_generated_title, chapter_spoken_lines, fill_missing_chapter_copy,
     highlights_from_chapters, normalize_clip_source, parse_caption_text, usable_chapters,
 )
 
@@ -32,6 +33,33 @@ class YouTubeChapterTests(unittest.TestCase):
         self.assertEqual(highlights[0]["end_time"], 40)
         self.assertEqual(highlights[0]["hook_title"], "Enterable Buildings")
 
+    def test_a_numbered_chapter_gets_a_title_and_description_from_its_transcript(self):
+        self.assertTrue(chapter_needs_generated_title("1"))
+        self.assertTrue(chapter_needs_generated_title("Chapter 4"))
+        self.assertTrue(chapter_needs_generated_title("Intro"))
+        self.assertTrue(chapter_needs_generated_title("General Tips"))
+        self.assertTrue(chapter_needs_generated_title("Enterable Buildings"))
+        self.assertFalse(chapter_needs_generated_title("Stolen Car Starts The Chase"))
+        segments = [
+            {"start": 0, "end": 8, "text": "The player steals a car and the chase starts."},
+            {"start": 20, "end": 30, "text": "A different chapter talks about the map."},
+        ]
+        highlights = highlights_from_chapters([
+            {"start_time": 0, "end_time": 20, "title": "1"},
+            {"start_time": 20, "end_time": 40, "title": "The Map Brief Comes Next"},
+        ])
+
+        def ask(prompt):
+            self.assertIn("steals a car", prompt)
+            self.assertNotIn("different chapter", prompt)
+            return '{"title":"Stolen Car Starts The Chase","description":"The player steals a car and the chase starts through the city."}'
+
+        self.assertEqual(fill_missing_chapter_copy(highlights, segments, ask), 1)
+        self.assertEqual(highlights[0]["hook_title"], "Stolen Car Starts The Chase")
+        self.assertIn("steals a car", highlights[0]["description"])
+        self.assertEqual(highlights[1]["hook_title"], "The Map Brief Comes Next")
+        self.assertFalse(apply_generated_chapter_copy(highlights[0], '{"title":"4","description":"A number."}'))
+
     def test_a_video_with_no_chapters_says_find_moments_can_still_be_used(self):
         self.assertEqual(usable_chapters([], duration=90), [])
         with self.assertRaisesRegex(RuntimeError, NO_CHAPTERS_MESSAGE):
@@ -52,8 +80,8 @@ class YouTubeChapterTests(unittest.TestCase):
         self.assertEqual(parse_caption_text(json3, "json3")[0]["end"], 3.0)
 
     def test_create_keeps_find_moments_as_the_default(self):
-        page = Path(__file__).resolve().parents[1] / "shorts_generator" / "web" / "dashboard.html"
-        html = page.read_text(encoding="utf-8")
+        web = Path(__file__).resolve().parents[1] / "shorts_generator" / "web"
+        html = "\n".join(path.read_text(encoding="utf-8") for path in [web / "dashboard.html", *sorted((web / "js").glob("*.js"))])
         self.assertIn('id="clipSource"', html)
         self.assertIn('value="highlights" selected>Find moments', html)
         self.assertIn('value="youtube_chapters">YouTube chapters', html)
@@ -315,8 +343,8 @@ class YouTubeChapterTests(unittest.TestCase):
             self.assertFalse(broken.exists())
 
     def test_create_offers_spoken_captions_for_a_finished_chapter_job(self):
-        page = Path(__file__).resolve().parents[1] / "shorts_generator" / "web" / "dashboard.html"
-        html = page.read_text(encoding="utf-8")
+        web = Path(__file__).resolve().parents[1] / "shorts_generator" / "web"
+        html = "\n".join(path.read_text(encoding="utf-8") for path in [web / "dashboard.html", *sorted((web / "js").glob("*.js"))])
         dashboard = Path(__file__).resolve().parents[1] / "shorts_generator" / "dashboard.py"
         source = dashboard.read_text(encoding="utf-8")
         self.assertIn("Add spoken captions", html)

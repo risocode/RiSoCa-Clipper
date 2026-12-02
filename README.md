@@ -66,7 +66,24 @@ New dashboard jobs are saved under Output\Clips inside the SSD project folder. E
 
 New dashboard clips are at least **60 seconds** long, with no maximum by default. The AI keeps the complete natural event when it runs longer than a minute. A shorter moment is extended only with surrounding context and is marked for review; source videos under one minute cannot meet the minimum. Timing edits may be any length of 1:00 or longer, up to the source video end. Set `MAX_CLIP_DURATION` in `.env` only if you want an upper limit. Previously created clips remain unchanged and appear in history when their saved upload package is available.
 
-After clips finish, each preview includes the highlight category, score, explanation, and evidence summary. Edit its start/end time and render a new version without overwriting the prior MP4; accept or reject clips, and render researched alternatives for review. Upload suggestions include an editable title, hashtags, description, and three thumbnail text ideas. Save your choices with **Save upload details**. These are publishing aids, not a YouTube auto-upload or a promise of views. Thumbnail ideas are text overlays; the dashboard does not generate thumbnail images.
+After clips finish, each preview includes the highlight category, score, explanation, and evidence summary. Edit its start/end time and render a new version that replaces the previous file; accept or reject clips, and render researched alternatives for review. Upload suggestions include an editable title, hashtags, and description. Save your choices with **Save upload details**. **YT Connect** signs in a YouTube channel. **YT Scheduler** sends private videos with a publish time. **YT Uploads** lists clips that already have a YouTube video id. See [docs/YOUTUBE.md](docs/YOUTUBE.md).
+
+### Project layout
+
+The dashboard stays one local Python process, `python -m shorts_generator.dashboard`.
+
+- `shorts_generator/dashboard.py` starts the server and keeps job, settings, and AI routes.
+- `shorts_generator/dashboard_http.py` checks that requests come from this computer and sends responses.
+- `shorts_generator/dashboard_jobs.py` runs a clip job and reads saved history.
+- `shorts_generator/dashboard_render.py` rerenders one clip and refreshes titles.
+- `shorts_generator/dashboard_youtube.py` serves the queue, schedule, and account routes.
+- `shorts_generator/youtube_oauth.py` keeps each account's sign-in.
+- `shorts_generator/youtube_publish.py` uploads one private video and reads processing status.
+- `shorts_generator/youtube_schedule.py` spaces the lineup one hour apart.
+- `shorts_generator/web/dashboard.html` is the page. `dashboard.css` and `web/js/` are the style and page scripts.
+- Highlight selection, the pipeline, and clip rendering stay in `highlights.py`, `pipeline.py`, and `local/clipper.py`.
+
+Settings, history, and YouTube tokens stay in JSON files under `AI/`. There is no separate database.
 
 ### Why the old sample looked soft
 

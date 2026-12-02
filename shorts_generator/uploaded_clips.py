@@ -26,12 +26,13 @@ def match_upload(
     start=None,
     end=None,
     file_path: str = "",
+    channel_id: str = "",
     ledger_path: Optional[Path] = None,
 ) -> Optional[Dict]:
-    """Return the saved upload when this clip was already sent."""
+    """Return the saved upload when this clip was already sent to this channel."""
     with _LOCK:
         clips = list(_read(ledger_path).get("clips") or [])
-    return _find(clips, source=source, start=start, end=end, file_path=file_path)
+    return _find(clips, source=source, start=start, end=end, file_path=file_path, channel_id=channel_id)
 
 
 def remember_upload(
@@ -43,19 +44,20 @@ def remember_upload(
     video_id: str = "",
     title: str = "",
     publish_at: str = "",
+    channel_id: str = "",
     ledger_path: Optional[Path] = None,
 ) -> Optional[Dict]:
-    """Save one successful YouTube upload. The same clip is not stored twice."""
+    """Save one successful YouTube upload. The same clip can be sent once per channel."""
     video_id = str(video_id or "").strip()
     if not video_id:
         return None
-    record = _record(source, start, end, file_path, video_id, title, publish_at)
+    record = _record(source, start, end, file_path, video_id, title, publish_at, channel_id)
     if record is None:
         return None
     with _LOCK:
         payload = _read(ledger_path)
         clips = [item for item in payload.get("clips") or [] if isinstance(item, dict)]
-        existing = _find(clips, source=source, start=start, end=end, file_path=file_path)
+        existing = _find(clips, source=source, start=start, end=end, file_path=file_path, channel_id=channel_id)
         if existing:
             existing.update({key: value for key, value in record.items() if value})
             saved = existing
@@ -91,7 +93,7 @@ def seed_uploaded_clips(
             found.extend(_from_package(path))
     added = 0
     for item in found:
-        before = match_upload(ledger_path=ledger_path, **{key: item.get(key, "") for key in ("source", "start", "end", "file_path")})
+        before = match_upload(ledger_path=ledger_path, channel_id=str(item.get("channel_id") or "default"), **{key: item.get(key, "") for key in ("source", "start", "end", "file_path")})
         saved = remember_upload(ledger_path=ledger_path, **item)
         if saved and not before:
             added += 1
@@ -100,7 +102,7 @@ def seed_uploaded_clips(
     return added
 
 
-def _record(source, start, end, file_path, video_id, title, publish_at) -> Optional[Dict]:
+def _record(source, start, end, file_path, video_id, title, publish_at, channel_id="") -> Optional[Dict]:
     file_key = _file_key(file_path)
     try:
         start_value = round(float(start), 2)
@@ -117,10 +119,15 @@ def _record(source, start, end, file_path, video_id, title, publish_at) -> Optio
         "youtube_video_id": str(video_id).strip(),
         "title": str(title or "")[:100],
         "publish_at": str(publish_at or ""),
+        "channel_id": str(channel_id or "default") or "default",
     }
 
 
-def _find(clips: List[Dict], *, source: str, start, end, file_path: str) -> Optional[Dict]:
+def _same_channel(item: Dict, channel_id: str) -> bool:
+    return str(item.get("channel_id") or "default") == (str(channel_id or "default") or "default")
+
+
+def _find(clips: List[Dict], *, source: str, start, end, file_path: str, channel_id: str = "") -> Optional[Dict]:
     file_key = _file_key(file_path)
     key = source_key(str(source or ""))
     try:
@@ -129,6 +136,8 @@ def _find(clips: List[Dict], *, source: str, start, end, file_path: str) -> Opti
     except (TypeError, ValueError):
         start_value = end_value = None
     for item in clips:
+        if not _same_channel(item, channel_id):
+            continue
         if file_key and item.get("file_path") == file_key and item.get("youtube_video_id"):
             return item
         if start_value is None or not item.get("youtube_video_id"):
@@ -185,6 +194,7 @@ def _from_package(path: Path) -> List[Dict]:
             "video_id": item.get("youtube_video_id"),
             "title": item.get("title") or "",
             "publish_at": item.get("publish_at") or "",
+            "channel_id": item.get("channel_id") or "default",
         })
     return records
 
@@ -195,18 +205,28 @@ def _records_from_shorts(source: str, shorts) -> List[Dict]:
         if not isinstance(clip, dict):
             continue
         metadata = clip.get("upload_metadata") or {}
-        video_id = str(metadata.get("youtube_video_id") or "").strip()
-        if not video_id:
-            continue
-        records.append({
-            "source": source,
-            "start": clip.get("start_time"),
-            "end": clip.get("end_time"),
-            "file_path": clip.get("clip_url") or "",
-            "video_id": video_id,
-            "title": metadata.get("title") or clip.get("title") or "",
-            "publish_at": metadata.get("publish_at") or "",
-        })
+        uploads = metadata.get("youtube_uploads") if isinstance(metadata.get("youtube_uploads"), dict) else {}
+        found = []
+        legacy_id = str(metadata.get("youtube_video_id") or "").strip()
+        if legacy_id:
+            found.append(("default", legacy_id, metadata.get("publish_at") or ""))
+        for channel_id, record in uploads.items():
+            if not isinstance(record, dict):
+                continue
+            video_id = str(record.get("youtube_video_id") or "").strip()
+            if video_id and all(video_id != item[1] or channel_id != item[0] for item in found):
+                found.append((str(channel_id or "default"), video_id, record.get("publish_at") or ""))
+        for channel_id, video_id, publish_at in found:
+            records.append({
+                "source": source,
+                "start": clip.get("start_time"),
+                "end": clip.get("end_time"),
+                "file_path": clip.get("clip_url") or "",
+                "video_id": video_id,
+                "title": metadata.get("title") or clip.get("title") or "",
+                "publish_at": publish_at,
+                "channel_id": channel_id,
+            })
     return records
 
 

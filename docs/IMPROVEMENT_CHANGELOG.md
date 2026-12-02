@@ -1,5 +1,9 @@
 # Improvement Changelog
 
+## 2026-12-02 — Dashboard modules and YouTube Connect
+
+The dashboard server, clip jobs, rerender, and YouTube routes now live in separate modules. The page style and scripts are separate files. YT Connect uses the original YouTube client id and secret in `.env`. Another channel is a test user on that same app, not a second client. Connect shows the channel when YouTube allows it, and disconnect clears the saved sign-in. Scheduling writes `uploading` before the bytes go out, then `scheduled` with the video id or `failed` with the YouTube message. A failed clip can be retried once from YT Scheduler. YT Uploads asks YouTube for processing status when the page opens. Setup is in `docs/YOUTUBE.md`.
+
 ## 2026-11-29 — Local intelligence, reliability, and audit pass
 
 This pass follows `AI_IMPROVEMENT_ROADMAP.md`. It is local-only; no server connection, deployment, push, or commit was made.

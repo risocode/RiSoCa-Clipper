@@ -22,6 +22,43 @@ _STOP_WORDS = {
 }
 
 
+DEFAULT_HASHTAGS = [
+    "#Gaming", "#GTA6", "#GTA", "#GrandTheftAuto", "#Gamer",
+    "#VideoGames", "#GameClips", "#Reels", "#GamingCommunity", "#Gameplay",
+]
+CLIP_HASHTAG_COUNT = 5
+HASHTAG_LIMIT = len(DEFAULT_HASHTAGS) + CLIP_HASHTAG_COUNT
+HASHTAG_PATTERN = re.compile(r"#[A-Za-z0-9_]{2,32}")
+
+
+def compose_hashtags(candidates: List[str], short: bool = True) -> List[str]:
+    """Return the default hashtags, then up to five clip hashtags with no repeats."""
+    seen = {tag.casefold() for tag in DEFAULT_HASHTAGS}
+    chosen: List[str] = []
+    for raw in candidates:
+        tag = "#" + re.sub(r"[^A-Za-z0-9_]", "", str(raw or "").lstrip("#"))
+        if not HASHTAG_PATTERN.fullmatch(tag) or tag.casefold() in seen:
+            continue
+        if tag.casefold() == "#shorts" and not short:
+            continue
+        seen.add(tag.casefold())
+        chosen.append(tag)
+        if len(chosen) == CLIP_HASHTAG_COUNT:
+            break
+    return [*DEFAULT_HASHTAGS, *chosen]
+
+
+def hashtags_in_text(text: str) -> List[str]:
+    """List the hashtags written in a description, without repeats, up to the limit."""
+    found: List[str] = []
+    seen = set()
+    for tag in HASHTAG_PATTERN.findall(str(text or "")):
+        if tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            found.append(tag)
+    return found[:HASHTAG_LIMIT]
+
+
 def _clip_transcript(segments: List[Dict], clip: Dict) -> str:
     start = float(clip.get("start_time") or 0)
     end = float(clip.get("end_time") or start)
@@ -151,18 +188,14 @@ def build_upload_metadata(
     else:
         duration = float(clip.get("end_time") or 0) - float(clip.get("start_time") or 0)
     is_short = aspect_ratio == "9:16" and (duration <= 0 or duration <= 180)
-    hashtags = ["#Gaming"]
-    if is_short:
-        hashtags.append("#Shorts")
+    clip_candidates: List[str] = ["#Shorts"] if is_short else []
     for word in re.findall(r"[A-Za-z][A-Za-z0-9']{2,24}", title):
         clean = re.sub(r"[^A-Za-z0-9]", "", word)
         if clean.casefold() in _STOP_WORDS or len(clean) < 4:
             continue
-        tag = "#" + (clean if clean.isupper() else clean[:1].upper() + clean[1:])
-        if tag.casefold() not in {item.casefold() for item in hashtags}:
-            hashtags.append(tag)
-        if len(hashtags) >= 8:
-            break
+        clip_candidates.append("#" + (clean if clean.isupper() else clean[:1].upper() + clean[1:]))
+    clip_candidates.extend(_hashtag_words(passage or hook, title, limit=8))
+    hashtags = compose_hashtags(clip_candidates, short=is_short)
 
     description_source = hook or passage
     sentences = re.split(r"(?<=[.!?])\s+", description_source.strip())

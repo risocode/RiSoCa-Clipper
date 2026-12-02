@@ -22,12 +22,10 @@ def marker_path(out_dir: str, video_id: str) -> Path:
     return Path(out_dir) / f"source_{video_id}_chapters.json"
 
 
-def save_markers(path: Path, chapters: list, captions: list) -> None:
+def save_markers(path: Path, chapters: list, captions: list, title: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"chapters": chapters, "captions": captions}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    payload = {"chapters": chapters, "captions": captions, "title": " ".join(str(title or "").split())}
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def load_markers(path: Path) -> Optional[dict]:
@@ -69,6 +67,112 @@ def usable_chapters(raw, duration: Optional[float] = None) -> list[dict]:
         })
     chapters.sort(key=lambda chapter: chapter["start_time"])
     return chapters
+
+
+_NUMBER_LABELS = {"chapter", "part", "clip", "episode", "ep", "video", "untitled"}
+
+
+def title_word_count(title: str) -> int:
+    return len(re.findall(r"[A-Za-z0-9']+", str(title or "")))
+
+
+def chapter_needs_generated_title(title: str) -> bool:
+    """A title on the video is 5, 6, or 7 words. A shorter label is not a title."""
+    count = title_word_count(title)
+    if not 5 <= count <= 7:
+        return True
+    words = re.findall(r"[A-Za-z0-9']+", str(title or ""))
+    meaningful = [
+        word for word in words
+        if re.search(r"[A-Za-z]{3,}", word) and word.casefold() not in _NUMBER_LABELS
+    ]
+    return not meaningful
+
+
+def chapter_passage(segments: list[dict], start: float, end: float) -> str:
+    """Spoken lines that fall inside one chapter."""
+    lines = []
+    for segment in segments or []:
+        try:
+            seg_start = float(segment.get("start") or 0)
+            seg_end = float(segment.get("end") or seg_start)
+        except (TypeError, ValueError):
+            continue
+        if seg_end <= start or seg_start >= end:
+            continue
+        line = " ".join(str(segment.get("text") or "").split())
+        if line:
+            lines.append(line)
+    return " ".join(lines)[:2500]
+
+
+def chapter_copy_prompt(passage: str) -> str:
+    return (
+        "Write the on-video title and the description for one chapter. Use only the transcript below. "
+        "Return one JSON object and nothing else, with keys title and description.\n"
+        "title: one hook of 5, 6, or 7 words. A title of 1, 2, 3, or 4 words is not accepted. No slash, no hashtags, and do not use a number as the title.\n"
+        "description: two or three sentences about what happens in this chapter.\n\n"
+        f"Transcript:\n{passage}"
+    )
+
+
+def apply_generated_chapter_copy(highlight: dict, raw: str) -> bool:
+    """Use a model answer only when the title is real words, not a number."""
+    from .highlights import _format_hook_title, _parse_json_loose
+
+    parsed = _parse_json_loose(str(raw or ""))
+    if not isinstance(parsed, dict):
+        return False
+    title = _format_hook_title(str(parsed.get("title") or ""))
+    description = " ".join(str(parsed.get("description") or "").split())
+    if chapter_needs_generated_title(title) or not description:
+        return False
+    highlight["title"] = title
+    highlight["hook_title"] = title
+    highlight["description"] = description[:500]
+    highlight["hook_sentence"] = description[:240]
+    return True
+
+
+def fallback_chapter_copy(highlight: dict, passage: str) -> bool:
+    """Build a word title from the chapter transcript when the model does not."""
+    from .highlights import _format_hook_title
+
+    words = re.findall(r"[A-Za-z][A-Za-z']{2,}", passage or "")
+    title = _format_hook_title(" ".join(words[:7]))
+    if chapter_needs_generated_title(title):
+        return False
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", passage) if part.strip()]
+    description = " ".join(sentences[:2])[:500] or passage[:500]
+    highlight["title"] = title
+    highlight["hook_title"] = title
+    highlight["description"] = description
+    highlight["hook_sentence"] = description[:240]
+    return True
+
+
+def fill_missing_chapter_copy(highlights: list[dict], segments: list[dict], ask=None) -> int:
+    """Replace a blank or numbered chapter label with a title and description from its transcript."""
+    filled = 0
+    for item in highlights:
+        if not chapter_needs_generated_title(item.get("hook_title") or item.get("title")):
+            continue
+        passage = chapter_passage(segments, float(item.get("start_time") or 0), float(item.get("end_time") or 0))
+        if not passage:
+            continue
+        applied = False
+        if ask is not None:
+            try:
+                applied = apply_generated_chapter_copy(item, ask(chapter_copy_prompt(passage)))
+            except Exception as exc:
+                if "cancel" in str(exc).lower():
+                    raise
+                applied = False
+        if not applied:
+            applied = fallback_chapter_copy(item, passage)
+        if applied:
+            filled += 1
+    return filled
 
 
 def highlights_from_chapters(chapters: list[dict], *, captions_missing: bool = False) -> list[dict]:
@@ -229,7 +333,7 @@ def markers_from_info(info: dict) -> dict:
             captions = parse_caption_text(_download_caption_text(url), kind)
         except (OSError, ValueError, TimeoutError):
             captions = []
-    return {"chapters": chapters, "captions": captions}
+    return {"chapters": chapters, "captions": captions, "title": " ".join(str((info or {}).get("title") or "").split())}
 
 
 def fetch_markers(video_url: str) -> dict:

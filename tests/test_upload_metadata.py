@@ -1,6 +1,6 @@
 import unittest
 
-from shorts_generator.upload_metadata import build_upload_metadata
+from shorts_generator.upload_metadata import DEFAULT_HASHTAGS, build_upload_metadata
 
 
 class UploadMetadataTests(unittest.TestCase):
@@ -36,6 +36,23 @@ class UploadMetadataTests(unittest.TestCase):
         self.assertEqual(len(metadata["thumbnail_hooks"]), 3)
         self.assertEqual(metadata["selected_thumbnail_hook"], 0)
         self.assertEqual(metadata["thumbnail_hooks"][0], "Two Bad Chairs")
+
+    def test_every_clip_gets_ten_default_hashtags_then_five_of_its_own(self):
+        metadata = build_upload_metadata(self.segments, self.clip, "9:16")
+        tags = metadata["hashtags"]
+
+        self.assertEqual(tags[:10], DEFAULT_HASHTAGS)
+        self.assertEqual(len(tags), 15)
+        self.assertEqual(len({tag.casefold() for tag in tags}), len(tags))
+        for tag in metadata["hashtags"][10:]:
+            self.assertNotIn(tag.casefold(), {item.casefold() for item in DEFAULT_HASHTAGS})
+        self.assertIn("#Shorts", tags[10:])
+
+    def test_a_regular_video_gets_five_clip_hashtags_without_shorts(self):
+        metadata = build_upload_metadata(self.segments, dict(self.clip, duration=240), "9:16")
+        self.assertEqual(metadata["hashtags"][:10], DEFAULT_HASHTAGS)
+        self.assertEqual(len(metadata["hashtags"]), 15)
+        self.assertNotIn("#Shorts", metadata["hashtags"])
 
     def test_ai_hook_title_becomes_the_upload_title(self):
         clip = dict(self.clip)
